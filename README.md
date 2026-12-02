@@ -24,7 +24,7 @@ Done
 - Full SkyRL-SQL runs, 16 rollouts per prompt, 20 steps, cache on (before and after the fix) and off: `results/sql_full_n16/`.
 - Full SkyRL-SQL runs with 4 prompts, 8 rollouts, 20 steps (same setup with TVCache paper), cache on and off: `results/sql_full_b4n8/`.
 - Full Terminal-Bench runs, easy and medium, same setup above, cache on and off: `results/tbench_full_b4n8/`.
-- Plotting script `scripts/plot.py`, with figures for the toy and full runs in `results/figures/`. Tool time counts command execution only and leaves out sandbox start.
+- Plotting script `scripts/plot.py`, with figures for the toy and full runs in `results/midtpoint_figures_integration/`. Tool time counts command execution only and leaves out sandbox start.
 
 First findings
 
@@ -246,13 +246,13 @@ Model notes:
 
 Validation (`scripts/validate_sim.py`):
 
-| Check | Tool hits, sim / real | Test hits, sim / real | Median step s, sim / real |
-|---|---|---|---|
-| TB easy cache-on, replay, fixed | 4.9% / 4.9% | 15.6% / 15.6% | 56.2 / 56.2 |
-| TB easy cache-on, replay, queue | 4.9% / 4.9% | 15.3% / 15.6% | 59.2 / 56.2 |
-| TB medium cache-on, replay, queue | 0.0% / 0.0% | 2.7% / 3.3% | 85.8 / 79.3 |
-| TB easy cache-off → cache-on, queue | 3.8% / 4.9% | 11.9% / 15.6% | 52.5 / 56.2 |
-| TB medium cache-off → cache-on, queue | 0.2% / 0.0% | 3.4% / 3.3% | 69.0 / 79.3 |
+| Check                                 | Tool hits, sim / real | Test hits, sim / real | Median step s, sim / real |
+| ------------------------------------- | --------------------- | --------------------- | ------------------------- |
+| TB easy cache-on, replay, fixed       | 4.9% / 4.9%           | 15.6% / 15.6%         | 56.2 / 56.2               |
+| TB easy cache-on, replay, queue       | 4.9% / 4.9%           | 15.3% / 15.6%         | 59.2 / 56.2               |
+| TB medium cache-on, replay, queue     | 0.0% / 0.0%           | 2.7% / 3.3%           | 85.8 / 79.3               |
+| TB easy cache-off → cache-on, queue   | 3.8% / 4.9%           | 11.9% / 15.6%         | 52.5 / 56.2               |
+| TB medium cache-off → cache-on, queue | 0.2% / 0.0%           | 3.4% / 3.3%           | 69.0 / 79.3               |
 
 The queue model matches the mean step to within 1% in-sample (199.2 vs 198.6 s, 198.4 vs 197.2 s), but its median step runs 5–8% high. The cache-off → cache-on rows predict the cache-on run from a different run with the same tasks, and only for `default`. Hit rates come out the right size but 20–25% low on easy. The median step is 7–13% low and the mean 35% / 25% low (127 vs 199 s, 147 vs 197 s). That run sampled different trajectories, including more 600 s timeouts.
 

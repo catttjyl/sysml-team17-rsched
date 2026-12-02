@@ -1,11 +1,11 @@
 """Poster figure: simulated scheduling policies on the full Terminal-Bench runs.
 
-    python scripts/plot_sim.py [--out results/poster_figures]
+    python scripts/plot_sim.py [--out results/midpoint_figures_integration/simulation]
 
 Replays the cache-on traces in results/tbench_full_b4n8 with rsched.sim under
 each policy and writes fig6_sim_policies.png and the one-column
 fig6_sim_policies_column.png. Same colors and fonts as
-scripts/plot_poster.py.
+scripts/plot.py.
 
 * Hit-rate panels: the dashed line is the reuse bound (every repeat of a key
   hits); waiting with no bound reaches it by construction.
@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from plot_poster import GRID, HIT, INK2  # noqa: E402  (also applies rcParams)
+from plot import GRID, HIT, INK2  # noqa: E402  (also applies rcParams)
 from rsched.sim import Policy, load_run, simulate, summarize  # noqa: E402
 
 RUNS = [("tb-easy_cache-on", "TB easy"), ("tb-medium_cache-on", "TB medium")]
@@ -97,7 +97,7 @@ def legend_handles(lw):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=str(ROOT / "results" / "poster_figures"))
+    ap.add_argument("--out", default=str(ROOT / "results" / "midpoint_figures_integration" / "simulation"))
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

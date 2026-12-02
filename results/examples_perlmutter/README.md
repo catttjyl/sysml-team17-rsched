@@ -11,4 +11,4 @@ Example D used the `terminal.py` fix in this branch.
 | `exC_sql-full_cache-{on,off}` | SQL | SkyRL-SQL-653 |
 | `exD_tb-one_cache-{on,off}` | terminal, podman-hpc containers | Terminal-Bench 1 `hello-world` |
 
-`SUMMARY_TABLE.md` has the numbers. Figures: `python scripts/plot_midpoint.py`.
+`SUMMARY_TABLE.md` has the numbers.
