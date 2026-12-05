@@ -87,7 +87,7 @@ git clone https://github.com/catttjyl/sysml-team17-rsched.git
 cd sysml-team17-rsched
 
 bash launch/install.sh        # login node, one time: uv, rust, veRL v0.9.1 env, TVCache build (~20 min)
-bash launch/data.sh           # login node: Qwen2.5-1.5B-Instruct, toy SQL DBs, built-in terminal tasks
+bash launch/data.sh           # login node: Qwen2.5-7B-Instruct, toy SQL DBs, built-in terminal tasks
 
 # interactive bring-up (4×A100)
 salloc -N 1 -C gpu -q interactive -t 01:00:00 --gpus-per-node=4 -A <account>
@@ -109,11 +109,15 @@ Each run writes `$PSCRATCH/rsched/runs/<name>/`:
 - `tvcache.log`, `tvcache_dump.json`: the cache server log and the Tool Call Graphs (cache-on only)
 - `train.log`: the full training log
 
-You can tune the run with environment variables on `run.sh`: `MODEL`, `STEPS` (5), `BATCH` (8 prompts), `N` (4 rollouts per prompt), `MAX_TURNS` (6), `PROMPT_LEN`/`RESP_LEN` (4096), `TP`, `NGPUS`. `NAME` sets the run folder name. Anything after the script name is passed to veRL as a Hydra override.
+You can tune the run with environment variables on `run.sh`: `MODEL`, `STEPS` (5), `BATCH` (8 prompts), `N` (4 rollouts per prompt), `MAX_TURNS` (6), `PROMPT_LEN`/`RESP_LEN` (4096), `TP`, `NGPUS`, `OFFLOAD` (0). `NAME` sets the run folder name. Anything after the script name is passed to veRL as a Hydra override.
+
+`OFFLOAD=1` keeps the FSDP weights and optimizer state in CPU memory between uses. It saves GPU memory and slows the update step, not the rollouts. A 7B model may not fit on 40 GB A100s without it. On Perlmutter, `/tmp` is in memory too, so `OFFLOAD=1` and the Terminal-Bench containers share the node's RAM. For Terminal-Bench, `run.sh` exits if `/tmp` has less than `MIN_TMP_GB` (100) GB free. `-C "gpu&hbm80g"` does not promise that, so after `salloc`, check with `free -g; df -h /tmp`.
 
 For a full run, use `BATCH=4 N=8 STEPS=20` (640 rollouts). The batch size and rollouts per prompt match the TVCache paper's setting.
 
-`train.sbatch` uses the debug queue, which has a 30 minute limit. For longer runs, add for example `-q regular -t 04:00:00` to `sbatch`.
+`train.sbatch` uses the regular queue with a 4 hour limit. For a short bring-up, add `-q debug -t 00:30:00` to `sbatch` (the debug queue allows at most 30 minutes).
+
+A Terminal-Bench job exits at once if `/tmp` is too small. `train.sbatch` then submits the same `sbatch` command again with `--exclude` for that node and the nodes excluded before, up to `MAX_RESUBMITS` (3) times. Each retry waits in the queue again and gets a new job ID, so its output is in a new log. This needs `--export=ALL,...` or no `--export`, as in the examples here. With `salloc`, `run.sh` only exits: leave the allocation and ask for another node.
 
 ## Running the real SkyRL-SQL data
 

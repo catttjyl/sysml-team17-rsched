@@ -5,7 +5,7 @@
 #   FULL_TBENCH=1 bash launch/data.sh # model + Terminal-Bench 1 easy + medium tasks (no images)
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
-MODEL="${MODEL:-Qwen/Qwen2.5-1.5B-Instruct}"
+MODEL="${MODEL:-Qwen/Qwen2.5-7B-Instruct}"   # earlier runs: Qwen/Qwen2.5-1.5B-Instruct
 
 cd "$RSCHED_HOME"
 

@@ -15,7 +15,7 @@ source "$(dirname "$0")/env.sh"
 
 WORKLOAD="${WORKLOAD:-sql}"            # sql | terminal
 CACHE="${CACHE:-tvcache}"              # tvcache | off
-MODEL="${MODEL:-$RSCHED_DATA/models/Qwen2.5-1.5B-Instruct}"
+MODEL="${MODEL:-$RSCHED_DATA/models/Qwen2.5-7B-Instruct}"  # earlier runs: Qwen2.5-1.5B-Instruct
 SQL_DATA="${SQL_DATA:-sql_toy}"        # sql_toy (bring-up) | sql (SkyRL-SQL-653)
 TERMINAL_DATA="${TERMINAL_DATA:-terminal}"  # terminal (built-in) | terminal_easy | terminal_medium
 NGPUS="${NGPUS:-4}"
@@ -26,6 +26,8 @@ MAX_TURNS="${MAX_TURNS:-6}"
 PROMPT_LEN="${PROMPT_LEN:-4096}"
 RESP_LEN="${RESP_LEN:-4096}"
 TP="${TP:-1}"
+OFFLOAD="${OFFLOAD:-0}"                # 1: keep FSDP params + optimizer state in CPU RAM (saves GPU memory, slower update)
+MIN_TMP_GB="${MIN_TMP_GB:-300}"        # Terminal-Bench containers: refuse to start with less free /tmp
 NAME="${NAME:-${WORKLOAD}-${CACHE}-$(date +%m%d-%H%M%S)-${SLURM_JOB_ID:-local}}"
 
 RUN_DIR="$RSCHED_RUNS/$NAME"
@@ -46,6 +48,22 @@ case "$WORKLOAD" in
     TOOLS="$RSCHED_HOME/configs/terminal_tools.yaml" ;;
   *) echo "unknown WORKLOAD=$WORKLOAD"; exit 1 ;;
 esac
+
+case "$OFFLOAD" in
+  1) OFFLOAD_BOOL=True ;;
+  0) OFFLOAD_BOOL=False ;;
+  *) echo "OFFLOAD must be 0 or 1, got $OFFLOAD"; exit 1 ;;
+esac
+
+# --- node check: /tmp is memory-backed, so it shares RAM with OFFLOAD=1 ------
+{ echo "node: $(hostname)"; free -g; df -h /tmp; } | tee "$RUN_DIR/node.txt"
+if [ "${RSCHED_SANDBOX_BACKEND:-}" = podman ]; then
+  tmp_gb=$(df -BG --output=avail /tmp | tail -1 | tr -dc 0-9)
+  if [ "$tmp_gb" -lt "$MIN_TMP_GB" ]; then
+    # exit code 3: train.sbatch resubmits the job without this node
+    echo "/tmp has ${tmp_gb} GB free on $(hostname), need ${MIN_TMP_GB} (set MIN_TMP_GB to change)"; exit 3
+  fi
+fi
 
 # --- env read by rsched inside Ray workers (inherited from this shell) -------
 export RSCHED_CACHE="$CACHE"
@@ -115,8 +133,8 @@ python3 -m verl.trainer.main_ppo \
   actor_rollout_ref.actor.ppo_max_token_len_per_gpu=$(( (PROMPT_LEN + RESP_LEN) * 2 )) \
   actor_rollout_ref.actor.use_kl_loss=False \
   actor_rollout_ref.actor.entropy_coeff=0 \
-  actor_rollout_ref.actor.fsdp_config.param_offload=False \
-  actor_rollout_ref.actor.fsdp_config.optimizer_offload=False \
+  actor_rollout_ref.actor.fsdp_config.param_offload="$OFFLOAD_BOOL" \
+  actor_rollout_ref.actor.fsdp_config.optimizer_offload="$OFFLOAD_BOOL" \
   actor_rollout_ref.rollout.name=vllm \
   actor_rollout_ref.rollout.mode=async \
   actor_rollout_ref.rollout.tensor_model_parallel_size="$TP" \
