@@ -351,3 +351,17 @@ def test_gpu_background_load_slows_generation(siblings):
     calm = summarize(simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared"))
     busy = summarize(simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared", gpu_bg=50))
     assert busy["makespan_total"] >= calm["makespan_total"]
+
+
+def test_test_limit_separate_from_tool_limit(tmp_path):
+    """B's test is identical to A's (same history) and A's test runs 20 s: hold:10 gives up on
+    it, hold:10+test:inf waits and hits. Tool calls keep the 10 s limit."""
+    a = [("gen", 0, 1, {}), ("score", 1, 21, {})]
+    b = [("gen", 0, 2, {}), ("score", 2, 22, {})]
+    run = load_run(_write(tmp_path, [("A", a), ("B", b)]))
+    short = summarize(simulate(run, Policy.parse("hold:10"), sandbox="fixed"))
+    split = summarize(simulate(run, Policy.parse("hold:10+test:inf"), sandbox="fixed"))
+    assert short["test"]["hits"] == 0
+    assert split["test"]["hits"] == 1
+    assert Policy.parse("hold:10+test:inf").hold_tau == 10.0
+    assert Policy.parse("test:30").hold_tau == 0.0  # tests only
