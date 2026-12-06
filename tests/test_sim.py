@@ -311,3 +311,27 @@ def test_free_sandbox_hold_saves_only_the_command(siblings):
     assert b_d.t_end == pytest.approx(2 + CMD)
     assert b_h.outcome == "held_hit" and b_h.t_end == pytest.approx(1 + CMD, abs=0.01)
     assert summarize(h)["sandbox_s"] == 0.0
+
+
+def test_policy_run_waits_are_dropped(tmp_path):
+    """A trace recorded under hold: B waited 2 -> 19 for A's k1 and hit. The wait is the
+    recorded policy's, not B's work, so the loader drops it (no 17 s gap)."""
+    a = [("gen", 0, 1, {}), ("tool", 1, 1 + SB + CMD, _tool("k1", 1)), ("gen", 19, 20, {}),
+         ("score", 20, 20 + TEST, {})]
+    held = {**_tool("k1", 1, hit=True), "t_hold": 2.0, "hold_wait_s": 17.0, "hold": "filled"}
+    b = [("gen", 0, 2, {}), ("tool", 19, 19.1, held), ("gen", 19.1, 20, {}), ("score", 20, 20 + TEST, {})]
+    path = _write(tmp_path, [("A", a), ("B", b)])
+    f = os.path.join(path, "timeline", "w.jsonl")
+    lines = [json.loads(x) for x in open(f)]
+    for e in lines:
+        if e["ev"] == "rollout_start":
+            e["policy"] = "hold:inf"
+    with open(f, "w") as fh:
+        fh.writelines(json.dumps(e) + "\n" for e in lines)
+    run = load_run(path)
+    assert run.policy == "hold:inf"
+    rb = next(r for s in run.steps for r in s.rollouts if r.id == "B")
+    assert all(s.dur < 1.0 for s in rb.segs if s.kind == "gap")
+    # replayed under default, B's call is a timing miss again (A is still running k1 at t=2)
+    s = summarize(simulate(run, Policy.parse("default"), sandbox="fixed"))
+    assert s["tool"]["timing"] == 1
