@@ -21,6 +21,7 @@ import asyncio
 import os
 import shutil
 import tempfile
+import time
 import uuid
 from typing import Any, List, Optional
 
@@ -57,13 +58,54 @@ def _copy(src: str, dst: str) -> None:
     shutil.copytree(src, dst, symlinks=True)
 
 
-async def run_argv(argv: List[str], timeout: float, **kwargs: Any) -> tuple[int, str]:
+async def _wait_watching(proc, fh, timeout: float, progress: dict, poll_s: float) -> None:
+    """Wait for ``proc`` like ``asyncio.wait_for(proc.wait(), timeout)``, sampling the
+    output file's size every ``poll_s`` s. Fills ``progress`` with when output first
+    grew, the longest stretch without new output (from the start, between growths
+    and up to the exit) and the silence at the end, to ``poll_s`` resolution."""
+    t0 = time.monotonic()
+    last_t, last_size, first, longest = t0, 0, None, 0.0
+    waiter = asyncio.ensure_future(proc.wait())
+    try:
+        while True:
+            left = t0 + timeout - time.monotonic()
+            done, _ = await asyncio.wait({waiter}, timeout=max(0.0, min(poll_s, left)))
+            now = time.monotonic()
+            size = os.fstat(fh.fileno()).st_size
+            if size > last_size:
+                longest = max(longest, now - last_t)
+                last_t, last_size = now, size
+                if first is None:
+                    first = now - t0
+            if done:
+                break
+            if now - t0 >= timeout:
+                raise asyncio.TimeoutError
+    finally:
+        now = time.monotonic()
+        progress.update(
+            wall_s=now - t0,
+            first_output_s=first,
+            max_silence_s=max(longest, now - last_t),
+            trailing_silence_s=now - last_t,
+            out_bytes=last_size,
+        )
+        if not waiter.done():
+            waiter.cancel()
+
+
+async def run_argv(
+    argv: List[str], timeout: float, progress: Optional[dict] = None, poll_s: float = 0.5, **kwargs: Any
+) -> tuple[int, str]:
     """Run a command and return (exit code, full output). A timeout returns code -9.
 
     Output goes to a temporary file, not a pipe: `podman-hpc run -d` leaves a
     detached helper process that inherits the pipe, so reading until EOF would
     hang even though podman itself has exited. Waiting on the process and then
     reading the file avoids that.
+
+    With ``progress`` (a dict), also record how output arrived over time (see
+    ``_wait_watching``): the data for an idle-output timeout.
     """
     with tempfile.TemporaryFile() as fh:
         proc = await asyncio.create_subprocess_exec(
@@ -75,7 +117,10 @@ async def run_argv(argv: List[str], timeout: float, **kwargs: Any) -> tuple[int,
             **kwargs,
         )
         try:
-            await asyncio.wait_for(proc.wait(), timeout)
+            if progress is None:
+                await asyncio.wait_for(proc.wait(), timeout)
+            else:
+                await _wait_watching(proc, fh, timeout, progress, poll_s)
         except asyncio.TimeoutError:
             try:
                 os.killpg(proc.pid, 9)

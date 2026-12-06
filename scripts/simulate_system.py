@@ -9,7 +9,9 @@ cost nothing), plus any of:
 
 * ``slots:K``   K container starts at once (B: a semaphore instead of one flock)
 * ``prestart``  warm pool: start each step's containers ahead of time (A)
+* ``eager``     ask for the container when the rollout starts, not at its first call
 * ``cap:S``     cut tool commands at S seconds (C: a lower command timeout)
+* ``nohang``    remove hung (timed-out) commands' time: the ceiling for any timeout policy
 
 Every row is compared with the first config under the first policy (by default
 ``queue`` and ``default``: what our runs did), as the change in total time (sum
@@ -37,13 +39,17 @@ def parse_config(spec: str) -> dict:
     parts = spec.split("+")
     if parts[0] not in ("queue", "free"):
         raise ValueError(f"a config starts with queue or free, not {parts[0]!r}")
-    cfg = {"sandbox": parts[0], "start_slots": 1, "prestart": False, "cap": None}
+    cfg = {"sandbox": parts[0], "start_slots": 1, "prestart": False, "eager": False, "cap": None, "nohang": False}
     for p in parts[1:]:
         kind, _, arg = p.partition(":")
         if kind == "slots":
             cfg["start_slots"] = int(arg)
         elif kind == "prestart" and not arg:
             cfg["prestart"] = True
+        elif kind == "eager" and not arg:
+            cfg["eager"] = True
+        elif kind == "nohang" and not arg:
+            cfg["nohang"] = True
         elif kind == "cap":
             cfg["cap"] = float(arg)
         else:
@@ -69,11 +75,15 @@ def main() -> None:
         for c in args.configs:
             cfg = parse_config(c)
             r = run
+            if cfg["cap"] and cfg["nohang"]:
+                raise ValueError("cap and nohang are alternatives")
             if cfg["cap"]:
                 r = capped.setdefault(cfg["cap"], cap_commands(run, cfg["cap"]))
+            if cfg["nohang"]:
+                r = capped.setdefault(-1.0, cap_commands(run, 1e-3, only_timed_out=True))
             for p in args.policies:
                 s = summarize(simulate(r, Policy.parse(p), sandbox=cfg["sandbox"],
-                                       start_slots=cfg["start_slots"], prestart=cfg["prestart"]))
+                                       start_slots=cfg["start_slots"], prestart=cfg["prestart"], eager=cfg["eager"]))
                 s["config"] = c
                 base = base or s
                 lo, hi = total_change_ci(s, base)

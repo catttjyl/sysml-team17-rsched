@@ -51,6 +51,10 @@ Model
       finish). A rollout's first execution takes its pooled container, waiting
       only if it is not ready yet. Later starts (after an error or a snapshot
       fork) queue as usual, behind the pool's starts.
+    - ``eager=True``: a rollout asks for its container when it starts, so the
+      start overlaps its first generation instead of waiting for its first call.
+* ``cap_commands(run, cap, only_timed_out=True)`` with a tiny cap removes the
+  hung commands' time altogether: the ceiling for any timeout policy.
 * ``cap_commands(run, cap)``: tool commands that ran longer than ``cap`` s are cut
   at ``cap`` and become timeouts (uncacheable). Later turns are replayed as
   recorded, although the model would have seen a timeout message instead.
@@ -218,7 +222,7 @@ def lock_service(run: Run) -> float:
     return run.sandbox_svc
 
 
-def cap_commands(run: Run, cap: float) -> Run:
+def cap_commands(run: Run, cap: float, only_timed_out: bool = False) -> Run:
     """A copy of the run in which no tool command runs longer than ``cap`` s (a lower
     command timeout). A cut command becomes a timeout: uncacheable, visible at its end."""
     if cap <= 0:
@@ -229,7 +233,7 @@ def cap_commands(run: Run, cap: float) -> Run:
     for step in new.steps:
         for ro in step.rollouts:
             for seg in ro.segs:
-                if seg.kind == "tool" and seg.cmd_s > cap:
+                if seg.kind == "tool" and seg.cmd_s > cap and (seg.timed_out or not only_timed_out):
                     seg.cmd_s = cap
                     seg.timed_out = True
                     seg.cacheable = False
@@ -238,7 +242,7 @@ def cap_commands(run: Run, cap: float) -> Run:
 
 
 def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed", gpu_bg: float = 0.0,
-             start_slots: int = 1, prestart: bool = False) -> SimResult:
+             start_slots: int = 1, prestart: bool = False, eager: bool = False) -> SimResult:
     """``start_slots`` and ``prestart`` change the start lock (``sandbox="queue"`` only):
     see the module docstring. ``gpu_bg``: with gpu="shared", generations from other work already running on
     every replica (a busier GPU than the trace had). Beyond the fitted curve's last
@@ -253,8 +257,10 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
         raise ValueError("the group policy routes generations: it needs gpu='shared'")
     if start_slots < 1:
         raise ValueError("start_slots must be >= 1")
-    if (start_slots > 1 or prestart) and sandbox != "queue":
-        raise ValueError("start_slots and prestart change the start lock: they need sandbox='queue'")
+    if (start_slots > 1 or prestart or eager) and sandbox != "queue":
+        raise ValueError("start_slots, prestart and eager change the start lock: they need sandbox='queue'")
+    if prestart and eager:
+        raise ValueError("prestart already has each container ready: eager adds nothing")
     n_curve = len(run.gpu.speeds)
 
     def rel_at(load: int) -> float:
@@ -359,6 +365,8 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
         def begin(r: _R, now: float) -> None:
             r.started = True
             r.t_start = now
+            if eager and run.has_lock:  # ask for the container now, while the first turn generates
+                pool[r.ro.id] = take_slot(now)
             push(now, r)
 
         while heap:

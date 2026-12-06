@@ -48,6 +48,9 @@ START_LOCK = f"/tmp/rsched-podman-start-{os.getuid()}.lock"
 # RSCHED_START_SLOTS=K lets K starts run at once (K lock files instead of one).
 # The simulator's ``start_slots`` models this. Pasta failures are retried below.
 START_SLOTS = max(1, int(os.environ.get("RSCHED_START_SLOTS", "1")))
+# Log how each command's output arrived (an ``exec_output`` timeline event): the
+# longest silence decides whether an idle-output timeout would cut real work.
+LOG_OUTPUT_GAPS = os.environ.get("RSCHED_LOG_OUTPUT_GAPS", "1") != "0"
 START_ATTEMPTS = 3
 MAX_EXEC_OUTPUT_BYTES = 10_000_000  # far above what's kept: see MAX_OUTPUT_CHARS in terminal.py
 # Extra time for podman itself, on top of the timeout enforced inside the container.
@@ -133,6 +136,19 @@ async def _podman_run(*args: str) -> str:
         return await podman(*args)
 
 
+def _log_output(kind: str, task: str, label: str, t_start: float, code: int, progress: dict) -> None:
+    """One ``exec_output`` timeline event per command or test. Never raises."""
+    try:
+        from rsched.timeline import get_timeline
+
+        get_timeline().log(
+            "exec_output", kind=kind, task=task, command=label[:300], t_start=t_start, code=code,
+            timed_out=code in (-9, 124, 137), **progress,
+        )  # fmt: skip
+    except Exception:
+        pass
+
+
 class PodmanSandbox(Sandbox):
     async def start(self) -> None:
         image = self.env_id or get_task(self.task_name).image
@@ -163,7 +179,7 @@ class PodmanSandbox(Sandbox):
 
     async def run_command(self, command: str, timeout: float = CMD_TIMEOUT_S) -> tuple[int, str]:
         """Run in the shared shell state. Returns (exit code, output); a timeout returns code -9."""
-        code, out = await self._exec(timeout, "bash", "-c", SHELL_WRAPPER, "rsched", command)
+        code, out = await self._exec(timeout, "bash", "-c", SHELL_WRAPPER, "rsched", command, kind="cmd", label=command)
         if code in (-9, 124, 137):
             return -9, TIMED_OUT
         return code, out
@@ -188,14 +204,21 @@ class PodmanSandbox(Sandbox):
         else:
             await podman("rm", "-f", self.env_id)
 
-    async def _exec(self, timeout: float, *argv: str, user: Optional[str] = None) -> tuple[int, str]:
+    async def _exec(
+        self, timeout: float, *argv: str, user: Optional[str] = None, kind: str = "", label: str = ""
+    ) -> tuple[int, str]:
         # `timeout` runs inside the container, because killing podman exec on
         # the host would leave the command running.
         user_args = ["--user", user] if user else []
+        progress: Optional[dict] = {} if LOG_OUTPUT_GAPS and kind else None
+        t_start = time.time()
         code, out = await run_argv(
             [PODMAN, "exec", *user_args, self.env_id, "timeout", "-k", "5", str(timeout), *argv],
             timeout + EXEC_GRACE_S,
+            progress=progress,
         )
+        if progress:
+            _log_output(kind, self.task_name, label, t_start, code, progress)
         if code == 125:
             raise RuntimeError(f"{PODMAN} exec failed in {self.env_id}: {out[-1000:]}")
         return code, out
@@ -208,7 +231,9 @@ class PodmanSandbox(Sandbox):
             await self.copy_in(tests + "/.", TEST_DIR + "/")
         await self.copy_in(os.path.join(task.task_dir, "run-tests.sh"), f"{TEST_DIR}/run-tests.sh")
         # Not in the shared shell state: the harness also runs tests in a new shell.
-        code, out = await self._exec(task.test_timeout, "bash", f"{TEST_DIR}/run-tests.sh", user="root")
+        code, out = await self._exec(
+            task.test_timeout, "bash", f"{TEST_DIR}/run-tests.sh", user="root", kind="test", label="run-tests.sh"
+        )
         if code in (-9, 124, 137):
             return TIMED_OUT
         return "PASS" if pytest_passed(out) else f"FAIL (exit {code})\n{out[-2000:]}"

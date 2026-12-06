@@ -455,3 +455,24 @@ def test_cap_commands_cuts_long_commands(tmp_path):
     short = summarize(simulate(cut, Policy.parse("default"), sandbox="fixed"))
     assert full["makespan_total"] - short["makespan_total"] == pytest.approx(20.0)
     assert short["timed_out_calls"] == 1
+
+
+def test_eager_start_overlaps_first_generation(tmp_path):
+    """A generates for 5 s before its first call: eager starts the container meanwhile."""
+    a = [("gen", 0, 5, {}), ("tool", 5, 5 + SB + CMD, _tool("k1", 1)), ("gen", 23, 24, {}), ("score", 24, 24 + TEST, {})]
+    run = load_run(_write(tmp_path, [("A", a)]))
+    run.sandbox_svc = 10.0
+    lazy = summarize(simulate(run, Policy.parse("default"), sandbox="queue"))
+    eager = summarize(simulate(run, Policy.parse("default"), sandbox="queue", eager=True))
+    assert lazy["sandbox_s"] == pytest.approx(10.0)
+    assert eager["sandbox_s"] == pytest.approx(5.0)  # ready at 10, asked for at 5
+    assert lazy["makespan_total"] - eager["makespan_total"] == pytest.approx(5.0)
+
+
+def test_cap_only_timed_out_keeps_normal_commands(tmp_path):
+    from rsched.sim.engine import cap_commands
+
+    a = [("gen", 0, 1, {}), ("tool", 1, 1 + SB + 30.0, _tool("k1", 1)), ("gen", 47, 48, {}), ("score", 48, 48 + TEST, {})]
+    run = load_run(_write(tmp_path, [("A", a)]))
+    seg = next(s for s in cap_commands(run, 1e-3, only_timed_out=True).steps[0].rollouts[0].segs if s.kind == "tool")
+    assert seg.cmd_s == pytest.approx(30.0)  # 30 s is not a timeout: kept
