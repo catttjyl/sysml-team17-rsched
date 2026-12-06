@@ -307,7 +307,7 @@ Model notes:
   | 7B medium, cache on    | −9.7%         | −14.0%        | −16.6%                 | −17.0%      | −26.2%        | −17.0%        | −42.1%       |
   | 7B medium, cache off   | −6.9%         | −9.8%         | −11.8%                 | −11.8%      | −25.3%        | −16.3%        | −37.1%       |
 
-  Start slots assume a start takes as long with K at once as alone. The warm pool starts each step's containers during the previous step's tail (the first step's during initialization) and gets 75–100% of the free-start ceiling. The timeout rows cut commands and assume later turns are unchanged. Commands that finish normally take 0.6–1.2 s (median) and 4–57 s (p99). A 180 s limit cuts every 600 s hang and at most 1 normal command per easy run, but 3–7 on medium (`pip install torch`, a kernel build), so medium should use 300 s.
+  Start slots assume a start takes as long with K at once as alone. The warm pool starts each step's containers during the previous step's tail (the first step's during initialization) and gets 70–100% of the free-start ceiling. The timeout rows cut commands and assume later turns are unchanged. Commands that finish normally take 0.6–1.2 s (median) and 4–57 s (p99). A 180 s limit cuts every 600 s hang and at most 1 normal command per easy run, but up to 5 on medium (`pip install torch`, a kernel build); 300 s cuts at most 3 there.
 - **Total time change has a 95% bootstrap interval over steps** (`total_change_ci`). It shows how much a total rests on a few steps, such as one 600 s timeout. It doesn't cover run-to-run variation, which needs repeated runs.
 
 Validation (`scripts/validate_sim.py`):
