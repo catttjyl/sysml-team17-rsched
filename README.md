@@ -266,8 +266,9 @@ Model notes:
   - **Evaluate policies across scenarios (queue and free) and across runs.** Keep a policy only if it never costs much anywhere, or say which scenario a claim is for.
   - By that rule, short holds are the most robust: `hold:5` stays within ±0.8% everywhere.
   - Hits shift too. With free starts, first copies finish sooner, so short holds catch more: `hold:5` reaches 11.5% on easy and 6.7% on medium, vs 8.8% and 3.0% under the queue model. Default also rises (4.9% → 6.0% easy, 0% → 1.3% medium). Only the reuse bound and the unlimited hold are the same in both scenarios.
-- **Neither sandbox model is validated for non-default schedules.** The queue model's step-time gains come from fewer sandbox starts. The fixed model charges a delayed rollout its recorded queued start, which overstates the cost of delaying it. The figures show both.
-- **No accelerator model.** Batch-by-prompt and priority policies, and the hit-rate vs. accelerator-idle trade-off, need one. Scout frees no GPU time here; in the queue model it only spreads out sandbox starts.
+- **Container starts are free by default** (`--sandbox free`), as with a warm pool. `--sandbox queue` (the node's start lock, as our runs had it) is a sensitivity check. Its step-time gains come from fewer sandbox starts. `--sandbox fixed` charges a delayed rollout its recorded queued start, which overstates the cost of delaying it. No container model is validated for non-default schedules yet.
+- **`oracle`** is the ceiling, not a policy: every timing miss is a free, instant hit. On the 1.5B Terminal-Bench runs it changes total time by 0 to −1.2% with free starts and −2.0% to −3.5% with the queue. Leaving out the steps with a 600 s timeout, it reaches −3% to −7.5% with the queue. It depends on the model: rerun it on new traces.
+- **Total time change has a 95% bootstrap interval over steps** (`total_change_ci`). It shows how much a total rests on a few steps, such as one 600 s timeout. It doesn't cover run-to-run variation, which needs repeated runs.
 
 Validation (`scripts/validate_sim.py`):
 

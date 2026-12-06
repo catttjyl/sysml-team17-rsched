@@ -311,3 +311,24 @@ def test_free_sandbox_hold_saves_only_the_command(siblings):
     assert b_d.t_end == pytest.approx(2 + CMD)
     assert b_h.outcome == "held_hit" and b_h.t_end == pytest.approx(1 + CMD, abs=0.01)
     assert summarize(h)["sandbox_s"] == 0.0
+
+
+def test_oracle_turns_timing_miss_into_free_hit(siblings):
+    run = load_run(siblings)
+    o = summarize(simulate(run, Policy.parse("oracle"), sandbox="fixed"))
+    h = summarize(simulate(run, Policy.parse("hold:inf"), sandbox="fixed"))
+    assert o["tool"]["hits"] == 1 and o["tool"]["timing"] == 0
+    assert o["tool"]["wait_s"] == 0.0
+    assert o["makespan_total"] <= h["makespan_total"]  # no waiting: never slower than holding
+
+
+def test_total_change_ci():
+    from rsched.sim.metrics import total_change_ci
+
+    base = {"makespans": [10.0] * 19 + [100.0]}
+    same = {"makespans": list(base["makespans"])}
+    assert total_change_ci(same, base) == (0.0, 0.0)
+    # one step 600 s slower: the point estimate is large, but the interval shows it rests on one step
+    bad = {"makespans": [10.0] * 19 + [700.0]}
+    lo, hi = total_change_ci(bad, base)
+    assert lo < 1.0 < hi

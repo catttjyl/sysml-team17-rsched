@@ -47,6 +47,9 @@ Policies
 --------
 ``default``          never wait (what veRL does today)
 ``hold:<tau>``       bounded delay: wait up to tau s for an in-flight filler
+``oracle``           every timing miss is a free, instant hit: no wait, no execution.
+                     Not a real policy (it would need to know the future); the
+                     ceiling any reuse schedule could reach on this trace
 ``hold:cost``        wait only if the fill will be visible before this rollout could
                      finish the call itself (sandbox start + replay + command).
                      An oracle: it uses the call's true command time
@@ -73,10 +76,13 @@ class Policy:
     hold_tau: float = 0.0
     scout_tau: Optional[float] = None
     hold_cost: bool = False
+    oracle: bool = False
 
     @classmethod
     def parse(cls, spec: str) -> "Policy":
         hold, scout, cost = 0.0, None, False
+        if spec == "oracle":
+            return cls(spec, oracle=True)
         for part in spec.split("+"):
             kind, _, arg = part.partition(":")
             if kind == "hold" and arg == "cost":
@@ -328,6 +334,23 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                 continue
             # an execution of this key is in flight (it may time out and insert nothing)
             pend = min((x for x in inflight.get(s.key, ()) if x > now), default=None) if s.key else None
+            # oracle: every timing miss is a free, instant hit (the ceiling for any reuse schedule)
+            if policy.oracle and fe is not None:
+                if s.kind == "score":
+                    lat = run.test_hit_latency if r.has_sandbox else run.test_hit_latency_cold
+                else:
+                    lat = run.hit_latency
+                _record(res, si, r, s, now, now + lat, "hit", 0.0, 0.0, 0.0, 0.0)
+                if s.snap:
+                    r.stale = r.hist = 0.0
+                    r.has_sandbox = False
+                else:
+                    r.stale += s.cmd_s
+                    r.hist += s.cmd_s
+                r.i += 1
+                push(now + lat, r)
+                gate_after(r, s, now + lat)
+                continue
             # A call waits at most once: if the execution it waited for inserts nothing (a timeout),
             # it runs the call itself rather than queueing behind a sibling's retry.
             if pend is not None and r.waited_i != r.i and policy.hold_cost:

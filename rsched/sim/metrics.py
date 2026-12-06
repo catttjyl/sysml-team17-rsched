@@ -14,6 +14,8 @@ running. Generation times are fixed, so it is not an accelerator model.
 
 from __future__ import annotations
 
+import math
+import random
 import statistics
 
 from rsched.sim.engine import SimResult
@@ -68,3 +70,27 @@ def summarize(res: SimResult) -> dict:
         "straggler_tail_mean": statistics.mean(tail) if tail else 0.0,
         "scout_delay_s": sum(s.gated_s for s in steps),
     }
+
+
+def total_change_ci(s: dict, base: dict, n: int = 2000, level: float = 0.95, seed: int = 0) -> tuple[float, float]:
+    """Bootstrap interval for the total-time change of ``s`` vs ``base`` on the same trace.
+
+    Resamples steps with replacement, keeping each step's pair together (both
+    policies replay the same steps), and takes the change in summed makespans.
+    It shows how much a total depends on a few steps (e.g. one 600 s timeout).
+    It does not cover run-to-run variation: that needs repeated runs.
+    """
+    a, b = s["makespans"], base["makespans"]
+    k = len(b)
+    if k == 0 or len(a) != k:
+        return (math.nan, math.nan)
+    rng = random.Random(seed)
+    xs = []
+    for _ in range(n):
+        idx = [rng.randrange(k) for _ in range(k)]
+        sb = sum(b[i] for i in idx)
+        xs.append(sum(a[i] for i in idx) / sb - 1 if sb else 0.0)
+    xs.sort()
+    lo = xs[int((1 - level) / 2 * n)]
+    hi = xs[min(n - 1, int((1 + level) / 2 * n))]
+    return (lo, hi)
