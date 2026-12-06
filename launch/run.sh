@@ -46,6 +46,7 @@ case "$WORKLOAD" in
       export RSCHED_SANDBOX_BACKEND=podman
       export RSCHED_CMD_TIMEOUT="${RSCHED_CMD_TIMEOUT:-600}"  # per-command limit (s); 180 cuts only hung commands on easy
       export RSCHED_START_SLOTS="${RSCHED_START_SLOTS:-1}"    # container starts at once (1: one node-wide flock)
+      export RSCHED_TRACE_TESTS="${RSCHED_TRACE_TESTS:-0}"    # 1: time run-tests.sh setup vs pytest (exec_output events)
     fi
     TOOLS="$RSCHED_HOME/configs/terminal_tools.yaml" ;;
   *) echo "unknown WORKLOAD=$WORKLOAD"; exit 1 ;;

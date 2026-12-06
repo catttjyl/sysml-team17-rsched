@@ -51,6 +51,22 @@ START_SLOTS = max(1, int(os.environ.get("RSCHED_START_SLOTS", "1")))
 # Log how each command's output arrived (an ``exec_output`` timeline event): the
 # longest silence decides whether an idle-output timeout would cut real work.
 LOG_OUTPUT_GAPS = os.environ.get("RSCHED_LOG_OUTPUT_GAPS", "1") != "0"
+# RSCHED_TRACE_TESTS=1 runs run-tests.sh under `bash -x` with a timestamp on each
+# line, and logs how long its setup (installing curl, uv and pytest) takes before
+# pytest starts: the data for pre-installing test dependencies.
+TRACE_TESTS = os.environ.get("RSCHED_TRACE_TESTS", "0") != "0"
+TRACE_PS4 = "+ $(date +%s.%N) "
+_TRACE_LINE = re.compile(r"^\++ (\d+\.\d+) (.*)$", re.MULTILINE)
+
+
+def test_stages(out: str, t_start: float, t_end: float) -> dict:
+    """Split a traced run-tests.sh into setup (until the pytest run on the task's
+    tests starts) and pytest. Empty if the trace has no pytest line."""
+    for m in _TRACE_LINE.finditer(out):
+        if "pytest" in m.group(2) and "test_outputs" in m.group(2):
+            ts = float(m.group(1))
+            return {"setup_s": ts - t_start, "pytest_s": t_end - ts}
+    return {}
 START_ATTEMPTS = 3
 MAX_EXEC_OUTPUT_BYTES = 10_000_000  # far above what's kept: see MAX_OUTPUT_CHARS in terminal.py
 # Extra time for podman itself, on top of the timeout enforced inside the container.
@@ -217,7 +233,9 @@ class PodmanSandbox(Sandbox):
             timeout + EXEC_GRACE_S,
             progress=progress,
         )
-        if progress:
+        if progress is not None:
+            if kind == "test" and TRACE_TESTS:
+                progress.update(test_stages(out, t_start, time.time()))
             _log_output(kind, self.task_name, label, t_start, code, progress)
         if code == 125:
             raise RuntimeError(f"{PODMAN} exec failed in {self.env_id}: {out[-1000:]}")
@@ -231,9 +249,9 @@ class PodmanSandbox(Sandbox):
             await self.copy_in(tests + "/.", TEST_DIR + "/")
         await self.copy_in(os.path.join(task.task_dir, "run-tests.sh"), f"{TEST_DIR}/run-tests.sh")
         # Not in the shared shell state: the harness also runs tests in a new shell.
-        code, out = await self._exec(
-            task.test_timeout, "bash", f"{TEST_DIR}/run-tests.sh", user="root", kind="test", label="run-tests.sh"
-        )
+        script = f"{TEST_DIR}/run-tests.sh"
+        argv = ("env", f"PS4={TRACE_PS4}", "bash", "-x", script) if TRACE_TESTS else ("bash", script)
+        code, out = await self._exec(task.test_timeout, *argv, user="root", kind="test", label="run-tests.sh")
         if code in (-9, 124, 137):
             return TIMED_OUT
         return "PASS" if pytest_passed(out) else f"FAIL (exit {code})\n{out[-2000:]}"

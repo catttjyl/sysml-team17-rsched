@@ -27,3 +27,19 @@ def test_progress_on_timeout():
     code, out = asyncio.run(run_argv(["bash", "-c", "echo a; sleep 30"], 1.5, progress=p, poll_s=0.1))
     assert code == -9
     assert 1.3 <= p["max_silence_s"] <= 2.0 and p["wall_s"] >= 1.5
+
+
+def test_traced_test_stages():
+    """bash -x with a timestamped PS4 splits a test script into setup and pytest."""
+    import time
+
+    from rsched.workloads.terminal import run_argv
+    from rsched.workloads.terminal_podman import TRACE_PS4, test_stages
+
+    script = "sleep 1; echo installing; echo pytest /tests/test_outputs.py -rA; sleep 0.5"
+    t0 = time.time()
+    code, out = asyncio.run(run_argv(["env", f"PS4={TRACE_PS4}", "bash", "-x", "-c", script], 10))
+    st = test_stages(out, t0, time.time())
+    assert code == 0
+    assert 0.9 <= st["setup_s"] <= 1.6 and 0.4 <= st["pytest_s"] <= 1.0
+    assert test_stages("no trace here", t0, t0 + 1) == {}
