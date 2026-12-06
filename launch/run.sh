@@ -69,6 +69,8 @@ if [ "${RSCHED_SANDBOX_BACKEND:-}" = podman ]; then
 fi
 
 # --- env read by rsched inside Ray workers (inherited from this shell) -------
+# Import rsched from this checkout, not from wherever the venv's editable install points.
+export PYTHONPATH="$RSCHED_HOME${PYTHONPATH:+:$PYTHONPATH}"
 export RSCHED_CACHE="$CACHE"
 export RSCHED_POLICY="$POLICY"
 python3 -c "import sys; sys.path.insert(0, '$RSCHED_HOME'); from rsched.sched import Policy; Policy.parse('$POLICY')" || exit 1
