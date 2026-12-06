@@ -43,3 +43,26 @@ def test_traced_test_stages():
     assert code == 0
     assert 0.9 <= st["setup_s"] <= 1.6 and 0.4 <= st["pytest_s"] <= 1.0
     assert test_stages("no trace here", t0, t0 + 1) == {}
+
+
+def test_traced_script_times_setup(tmp_path):
+    pytest.importorskip("tvclient")
+    import subprocess
+    import time
+
+    from rsched.workloads import terminal_podman as tp
+
+    src = tmp_path / "run-tests.sh"
+    src.write_text('#!/bin/bash\nsleep 0.3\necho "pytest $TEST_DIR/test_outputs.py" > /dev/null\nsleep 0.2\n')
+    traced = tp.traced_script(str(src))
+    try:
+        t0 = time.time()
+        # env -i: PS4 must come from the script itself, as it does for root
+        out = subprocess.run(["env", "-i", "bash", traced], capture_output=True, text=True).stderr
+        stages = tp.test_stages(out, t0, time.time())
+    finally:
+        import os
+
+        os.unlink(traced)
+    assert 0.25 < stages["setup_s"] < 1.0
+    assert 0.15 < stages["pytest_s"] < 1.0

@@ -58,6 +58,20 @@ TRACE_TESTS = os.environ.get("RSCHED_TRACE_TESTS", "0") != "0"
 # RSCHED_PRESTART=1: take a container from the warm pool (rsched/pool.py) if one is ready.
 PRESTART = os.environ.get("RSCHED_PRESTART", "0") != "0"
 TRACE_PS4 = "+ $(date +%s.%N) "
+
+
+def traced_script(path: str) -> str:
+    """A temp copy of ``path`` that traces itself with timestamps. PS4 is set in
+    the script, not the environment: bash ignores an inherited PS4 when run as
+    root, which the tests are."""
+    import tempfile
+
+    with open(path) as fh:
+        body = fh.read()
+    fd, out = tempfile.mkstemp(prefix="rsched-run-tests-", suffix=".sh")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(f"PS4='{TRACE_PS4}'\nset -x\n{body}")
+    return out
 _TRACE_LINE = re.compile(r"^\++ (\d+\.\d+) (.*)$", re.MULTILINE)
 
 
@@ -265,10 +279,17 @@ class PodmanSandbox(Sandbox):
         tests = os.path.join(task.task_dir, "tests")
         if os.path.isdir(tests):
             await self.copy_in(tests + "/.", TEST_DIR + "/")
-        await self.copy_in(os.path.join(task.task_dir, "run-tests.sh"), f"{TEST_DIR}/run-tests.sh")
+        source = os.path.join(task.task_dir, "run-tests.sh")
+        if TRACE_TESTS:
+            source = traced_script(source)
+        try:
+            await self.copy_in(source, f"{TEST_DIR}/run-tests.sh")
+        finally:
+            if TRACE_TESTS:
+                os.unlink(source)
         # Not in the shared shell state: the harness also runs tests in a new shell.
         script = f"{TEST_DIR}/run-tests.sh"
-        argv = ("env", f"PS4={TRACE_PS4}", "bash", "-x", script) if TRACE_TESTS else ("bash", script)
+        argv = ("bash", script)
         code, out = await self._exec(task.test_timeout, *argv, user="root", kind="test", label="run-tests.sh")
         if code in (-9, 124, 137):
             return TIMED_OUT
