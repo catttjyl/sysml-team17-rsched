@@ -332,3 +332,22 @@ def test_total_change_ci():
     bad = {"makespans": [10.0] * 19 + [700.0]}
     lo, hi = total_change_ci(bad, base)
     assert lo < 1.0 < hi
+
+
+def test_group_routes_siblings_to_one_replica(siblings):
+    run = load_run(siblings)
+    res = simulate(run, Policy.parse("group"), sandbox="fixed", gpu="shared")
+    assert len(set(res.replica_of.values())) == 1  # one group: one replica
+    spread = simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared")
+    assert len(set(spread.replica_of.values())) == 2  # veRL's least-loaded routing spreads them
+    with pytest.raises(ValueError):
+        simulate(run, Policy.parse("group"), gpu="fixed")
+
+
+def test_gpu_background_load_slows_generation(siblings):
+    run = load_run(siblings)
+    with pytest.raises(ValueError):
+        simulate(run, Policy.parse("default"), gpu="fixed", gpu_bg=4)
+    calm = summarize(simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared"))
+    busy = summarize(simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared", gpu_bg=50))
+    assert busy["makespan_total"] >= calm["makespan_total"]
