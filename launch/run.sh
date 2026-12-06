@@ -46,6 +46,7 @@ case "$WORKLOAD" in
       export RSCHED_SANDBOX_BACKEND=podman
       export RSCHED_CMD_TIMEOUT="${RSCHED_CMD_TIMEOUT:-600}"  # per-command limit (s); 180 cuts only hung commands on easy
       export RSCHED_START_SLOTS="${RSCHED_START_SLOTS:-1}"    # container starts at once (1: one node-wide flock)
+      export RSCHED_PRESTART="${RSCHED_PRESTART:-0}"          # 1: warm pool, next step's containers start early (rsched/pool.py)
     fi
     TOOLS="$RSCHED_HOME/configs/terminal_tools.yaml" ;;
   *) echo "unknown WORKLOAD=$WORKLOAD"; exit 1 ;;
@@ -59,7 +60,8 @@ esac
 
 # --- node check: /tmp is memory-backed, so it shares RAM with OFFLOAD=1 ------
 { echo "node: $(hostname)"; free -g; df -h /tmp
-  echo "RSCHED_CMD_TIMEOUT=${RSCHED_CMD_TIMEOUT:-} RSCHED_START_SLOTS=${RSCHED_START_SLOTS:-}"; } | tee "$RUN_DIR/node.txt"
+  echo "RSCHED_CMD_TIMEOUT=${RSCHED_CMD_TIMEOUT:-} RSCHED_START_SLOTS=${RSCHED_START_SLOTS:-}" \
+       "RSCHED_PRESTART=${RSCHED_PRESTART:-}"; } | tee "$RUN_DIR/node.txt"
 if [ "${RSCHED_SANDBOX_BACKEND:-}" = podman ]; then
   tmp_gb=$(df -BG --output=avail /tmp | tail -1 | tr -dc 0-9)
   if [ "$tmp_gb" -lt "$MIN_TMP_GB" ]; then
@@ -117,6 +119,13 @@ fi
 nvidia-smi --query-gpu=timestamp,index,utilization.gpu,memory.used --format=csv,noheader,nounits \
   -lms 500 > "$RUN_DIR/gpu.csv" &
 PIDS+=("$!")
+
+# --- warm container pool (RSCHED_PRESTART=1) ---------------------------------
+if [ "${RSCHED_PRESTART:-0}" != 0 ]; then
+  python -m rsched.pool --train "$DATA_DIR/train.parquet" --batch "$BATCH" --n "$N" --steps "$STEPS" \
+    > "$RUN_DIR/pool.log" 2>&1 &
+  PIDS+=("$!")
+fi
 
 # --- veRL --------------------------------------------------------------------
 cd "$RSCHED_SRC/verl"

@@ -284,6 +284,7 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
             error=error,
             out_chars=len(text or ""),
             sandbox_start_s=sandbox_start_s,
+            sandbox_pooled=getattr(live1, "pooled", None) if live1 is not live0 else None,
             t_hold=th,
             hold_wait_s=held.wait_s,
             hold=held.outcome,

@@ -48,6 +48,8 @@ START_LOCK = f"/tmp/rsched-podman-start-{os.getuid()}.lock"
 # RSCHED_START_SLOTS=K lets K starts run at once (K lock files instead of one).
 # The simulator's ``start_slots`` models this. Pasta failures are retried below.
 START_SLOTS = max(1, int(os.environ.get("RSCHED_START_SLOTS", "1")))
+# RSCHED_PRESTART=1: take a container from the warm pool (rsched/pool.py) if one is ready.
+PRESTART = os.environ.get("RSCHED_PRESTART", "0") != "0"
 START_ATTEMPTS = 3
 MAX_EXEC_OUTPUT_BYTES = 10_000_000  # far above what's kept: see MAX_OUTPUT_CHARS in terminal.py
 # Extra time for podman itself, on top of the timeout enforced inside the container.
@@ -133,26 +135,42 @@ async def _podman_run(*args: str) -> str:
         return await podman(*args)
 
 
+async def start_container(image: str, prefix: str = CONTAINER_PREFIX) -> str:
+    """Start a detached ``sleep infinity`` container behind the start lock; returns its name."""
+    for attempt in range(1, START_ATTEMPTS + 1):
+        name = prefix + uuid.uuid4().hex[:16]
+        try:
+            await _podman_run(
+                "run", "-d", "--name", name, "--entrypoint=", "--pull=never", "--stop-timeout=0",
+                "--env", f"TEST_DIR={TEST_DIR}", "--env", "TERM=dumb",
+                image, "sleep", "infinity",
+            )  # fmt: skip
+            return name
+        except RuntimeError as e:
+            # The lock doesn't prevent every pasta failure. They're quick and
+            # transient, but leave a container behind that holds the name.
+            if "pasta failed" not in str(e) or attempt == START_ATTEMPTS:
+                raise
+            await run_argv([PODMAN, "rm", "-f", name], PODMAN_TIMEOUT_S)
+            await asyncio.sleep(attempt)
+    raise AssertionError("unreachable")
+
+
 class PodmanSandbox(Sandbox):
     async def start(self) -> None:
-        image = self.env_id or get_task(self.task_name).image
         t0 = time.time()
-        for attempt in range(1, START_ATTEMPTS + 1):
-            name = CONTAINER_PREFIX + uuid.uuid4().hex[:16]
-            try:
-                await _podman_run(
-                    "run", "-d", "--name", name, "--entrypoint=", "--pull=never", "--stop-timeout=0",
-                    "--env", f"TEST_DIR={TEST_DIR}", "--env", "TERM=dumb",
-                    image, "sleep", "infinity",
-                )  # fmt: skip
-                break
-            except RuntimeError as e:
-                # The lock doesn't prevent every pasta failure. They're quick and
-                # transient, but leave a container behind that holds the name.
-                if "pasta failed" not in str(e) or attempt == START_ATTEMPTS:
-                    raise
-                await run_argv([PODMAN, "rm", "-f", name], PODMAN_TIMEOUT_S)
-                await asyncio.sleep(attempt)
+        self.pooled = False
+        if not self.env_id and PRESTART:  # a fresh sandbox (not a fork): try the warm pool
+            from rsched.pool import claim
+
+            name = claim(self.task_name)
+            if name is not None:
+                self.pooled = True
+                self.start_seconds = time.time() - t0
+                self.env_id = name
+                return
+        image = self.env_id or get_task(self.task_name).image
+        name = await start_container(image)
         self.start_seconds = time.time() - t0  # includes waiting for the lock
         self.env_id = name
 
