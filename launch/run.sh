@@ -15,6 +15,7 @@ source "$(dirname "$0")/env.sh"
 
 WORKLOAD="${WORKLOAD:-sql}"            # sql | terminal
 CACHE="${CACHE:-tvcache}"              # tvcache | off
+POLICY="${POLICY:-default}"            # default | hold:<s> | scout:<s> | scout:<a>+hold:<b> (rsched/sched.py)
 MODEL="${MODEL:-$RSCHED_DATA/models/Qwen2.5-7B-Instruct}"  # earlier runs: Qwen2.5-1.5B-Instruct
 SQL_DATA="${SQL_DATA:-sql_toy}"        # sql_toy (bring-up) | sql (SkyRL-SQL-653)
 TERMINAL_DATA="${TERMINAL_DATA:-terminal}"  # terminal (built-in) | terminal_easy | terminal_medium
@@ -28,7 +29,7 @@ RESP_LEN="${RESP_LEN:-4096}"
 TP="${TP:-1}"
 OFFLOAD="${OFFLOAD:-0}"                # 1: keep FSDP params + optimizer state in CPU RAM (saves GPU memory, slower update)
 MIN_TMP_GB="${MIN_TMP_GB:-300}"        # Terminal-Bench containers: refuse to start with less free /tmp
-NAME="${NAME:-${WORKLOAD}-${CACHE}-$(date +%m%d-%H%M%S)-${SLURM_JOB_ID:-local}}"
+NAME="${NAME:-${WORKLOAD}-${CACHE}-${POLICY//[:+]/_}-$(date +%m%d-%H%M%S)-${SLURM_JOB_ID:-local}}"
 
 RUN_DIR="$RSCHED_RUNS/$NAME"
 mkdir -p "$RUN_DIR"
@@ -67,6 +68,8 @@ fi
 
 # --- env read by rsched inside Ray workers (inherited from this shell) -------
 export RSCHED_CACHE="$CACHE"
+export RSCHED_POLICY="$POLICY"
+python3 -c "import sys; sys.path.insert(0, '$RSCHED_HOME'); from rsched.sched import Policy; Policy.parse('$POLICY')" || exit 1
 export RSCHED_TIMELINE_DIR="$RUN_DIR/timeline"
 export RSCHED_SQL_DB_ROOT="$RSCHED_DATA/sql_db"
 export RSCHED_SANDBOX_ROOT="${TMPDIR:-/tmp}/rsched-sbx-${SLURM_JOB_ID:-$$}"

@@ -115,6 +115,7 @@ class Run:
     gpu: SpeedCurve = FLAT  # per-sequence generation speed vs. per-replica load, fitted on this run
     replicas: int = 4  # vLLM replicas (GPUs / tensor-parallel size), from train.log
     train_gaps: list[float] = field(default_factory=list)  # trace time between step i end and step i+1 start
+    policy: str = "default"  # the policy the trace was recorded under (RSCHED_POLICY); its waits are dropped
 
 
 def _median(xs, default):
@@ -321,10 +322,17 @@ def load_run(
                 spans.append((e["t_start"], e["t"], "gen", e))
             elif e["ev"] in ("tool", "score"):
                 spans.append((e["t_start"], e["t_end"], e["ev"], e))
+                if (e.get("hold_wait_s") or 0) > 0 and e.get("t_hold") is not None:
+                    spans.append((e["t_hold"], e["t_start"], "wait", e))  # a policy run's hold
+            elif e["ev"] == "scout_gate":
+                spans.append((e["t_start"], e["t_end"], "wait", e))  # a policy run's scout delay
         spans.sort(key=lambda x: x[0])
         segs: list[Seg] = []
         cur = st["t"]
         for a, b, kind, e in spans:
+            if kind == "wait":  # the recorded policy's waiting is not part of the rollout's work
+                cur = max(cur, b)
+                continue
             if a > cur:
                 segs.append(Seg("gap", dur=a - cur))
             if kind == "gen":
@@ -383,5 +391,6 @@ def load_run(
         s.t_end = max(s.t_end, t1)
         prev = t0
     gaps = [max(0.0, b.t0 - a.t_end) for a, b in zip(steps, steps[1:])]
+    policy = next((e.get("policy") for e in starts.values() if e and e.get("policy")), "default")
     return Run(path, workload, cache, steps, hit_latency, test_hit_latency, test_hit_latency_cold,
-               None if known else 0.0, bool(known), svc, curve, replicas, gaps)
+               None if known else 0.0, bool(known), svc, curve, replicas, gaps, policy)

@@ -34,8 +34,10 @@ from verl.experimental.agent_loop.tool_agent_loop import AgentData, AgentState, 
 from verl.experimental.agent_loop.tool_parser import FunctionCall
 from verl.tools.schemas import ToolResponse
 
+from rsched.sched import HoldResult, get_scheduler
 from rsched.timeline import get_timeline
 from rsched.workloads import DirectExecutor, cache_path, get_workload, path_key
+from rsched.workloads.base import test_key as make_test_key
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
@@ -73,6 +75,7 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
         self.tvcache_port = int(os.environ.get("TVCACHE_PORT", tvcache_port))
         self.adaptive_snapshots = adaptive_snapshots
         self.timeline = get_timeline(timeline_dir)
+        self.sched = get_scheduler()  # per process: hold / scout state shared by siblings
         if self.max_parallel_calls != 1:
             # Parallel calls in one turn would make the cumulative history order racy.
             logger.warning("TVCacheToolAgentLoop forces max_parallel_calls=1 (was %s)", self.max_parallel_calls)
@@ -116,7 +119,17 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
         self._history = []
         self._turn = 0
         t0 = time.time()
-        self.timeline.log("rollout_start", priority=int(priority), **self._ctx)
+        self.timeline.log(
+            "rollout_start", priority=int(priority), pid=os.getpid(), policy=self.sched.policy.name, **self._ctx
+        )
+        # scout: siblings wait until the group's scout has a first result (or tau)
+        ts = time.time()
+        is_scout, gate_wait, gate = await self.sched.scout_gate(self._ctx["uid"], rollout_id)
+        if gate != "none":
+            self.timeline.log(
+                "scout_gate", t_start=ts, t_end=time.time(), scout=is_scout, wait_s=gate_wait, outcome=gate,
+                **self._ctx,
+            )  # fmt: skip
 
         self._executor = self._make_executor(task_id)
         reward: Optional[float] = None
@@ -126,14 +139,28 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
                 output = await super().run(sampling_params, priority=priority, **kwargs)
                 n_tools = len(self._history)
                 messages = self._agent_data.messages if self._agent_data is not None else []
+                # the terminal test is a cached call too: hold on a sibling's identical test
+                test_key = make_test_key(task_id, self._history) if self.workload.name == "terminal" else None
+                th = time.time()
+                held = await self.sched.hold(test_key, test=True) if test_key else HoldResult()
+                token = self.sched.begin(test_key) if test_key else None
                 ts = time.time()
-                reward = float(
-                    await self.workload.score(task_id, self._executor, self._history, messages, kwargs)
-                )
-                self.timeline.log("score", t_start=ts, t_end=time.time(), reward=reward, **self._ctx)
+                try:
+                    reward = float(
+                        await self.workload.score(task_id, self._executor, self._history, messages, kwargs)
+                    )
+                finally:
+                    if test_key:
+                        self.sched.end(test_key, token)
+                    self.sched.scout_done(self._ctx["uid"], rollout_id)
+                self.timeline.log(
+                    "score", t_start=ts, t_end=time.time(), reward=reward,
+                    hold_key=test_key, t_hold=th, hold_wait_s=held.wait_s, hold=held.outcome, **self._ctx,
+                )  # fmt: skip
             output.reward_score = reward
             return output
         finally:
+            self.sched.scout_done(self._ctx["uid"], rollout_id)  # a scout that ends opens its gate
             self.timeline.log(
                 "rollout_end",
                 t_start=t0,
@@ -202,6 +229,10 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
         n_exec0 = ex.total_executions
         sb0 = getattr(ex, "rollout_sandbox", None)
         live0 = _live_sandbox(ex)
+        # hold: wait for a sibling's running copy of this call (excluded from t_start..t_end)
+        th = time.time()
+        held = await self.sched.hold(key)
+        token = self.sched.begin(key)
         t0 = time.time()
         # Logged before running, so a call that never returns can still be identified.
         self.timeline.log(
@@ -214,7 +245,10 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
             self._history.pop()
             error = f"{type(e).__name__}: {e}"
             text = f"Error executing tool '{name}': {e}"
+        finally:
+            self.sched.end(key, token)
         t1 = time.time()
+        self.sched.scout_done(self._ctx["uid"], self._ctx["rollout"])
         executed = ex.total_executions - n_exec0
         hit = error is None and executed == 0
         sb1 = getattr(ex, "rollout_sandbox", None)
@@ -250,6 +284,9 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
             error=error,
             out_chars=len(text or ""),
             sandbox_start_s=sandbox_start_s,
+            t_hold=th,
+            hold_wait_s=held.wait_s,
+            hold=held.outcome,
             **self._ctx,
         )
         return ToolResponse(text=self._truncate(text)), 0.0, {}

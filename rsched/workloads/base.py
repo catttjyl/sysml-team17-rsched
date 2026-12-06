@@ -32,6 +32,13 @@ def path_key(task_id: str, history: List[ToolCall]) -> str:
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
+def test_key(task_id: str, history: List[ToolCall]) -> str:
+    """Key of a task's reward test: the task and its state-changing calls (the chain the
+    test runs on). Works with no tool calls, unlike path_key."""
+    blob = json.dumps([task_id, "test", [c.serialize() for c in history if c.will_mutate_state()]])
+    return "test|" + hashlib.sha1(blob.encode()).hexdigest()[:16]
+
+
 class Workload(ABC):
     name: str = "base"
     tool_names: tuple[str, ...] = ()
