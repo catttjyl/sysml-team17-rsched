@@ -145,6 +145,26 @@ cp -r $PSCRATCH/rsched/runs/sql-full_n16_cache-off results/sql_full_n16/sql_cach
 python scripts/plot_results.py results/sql_full_n16
 ```
 
+## Scheduling policies in veRL
+
+`POLICY` picks the rollout scheduling policy (`rsched/sched.py`), the same policies as the simulator:
+
+| `POLICY` | What it does |
+|---|---|
+| `default` | veRL as is |
+| `hold:<s>` | Before running a call, if a sibling is already running the same call (same cache key), wait up to `<s>` seconds for it, then look it up. A call waits at most once. `hold:inf` has no limit. Applies to the Terminal-Bench test too. |
+| `scout:<s>` | The first rollout of each group to start is the scout. Its siblings start once the scout's first tool call or test finishes, or after `<s>` seconds. |
+| `hold:<a>+test:<b>` | Tool calls wait up to `<a>` s, reward tests up to `<b>` s. `hold:10+test:inf` is the simulator's best policy: tool calls can hang, tests are long. |
+| `scout:<a>+hold:<b>` | Both |
+
+```bash
+sbatch -A <account> --export=ALL,WORKLOAD=terminal,TERMINAL_DATA=terminal_easy,POLICY=hold:10 launch/train.sbatch
+```
+
+- Policies are off with `CACHE=off`.
+- The state is per agent-loop worker process. veRL gives each worker a contiguous chunk of the batch, so with 4 prompts, 8 rollouts each and 4 workers, each group sits in one worker. `rollout_start` logs `pid`, so a run can check this.
+- The timeline logs each wait: `t_hold`, `hold_wait_s` and `hold` (`none`, `filled` or `gave_up`) on `tool` and `score` events, and a `scout_gate` event. `t_start` comes after the wait, so tool time leaves it out. The simulator's loader drops these waits, so a policy run can be replayed under any policy.
+
 ## Running the real Terminal-Bench tasks
 
 Terminal-Bench 1 has 241 shell tasks, each with its own Docker image and tests. Each task's `task.yaml` labels it easy (64), medium (120) or hard (57). We use the easy and medium tasks at a fixed commit, with one dataset for each. Tasks with several services are skipped for now, which leaves 59 easy and 113 medium. These counts differ from the TVCache paper's (51 and 95), which gives no task list.
