@@ -153,3 +153,14 @@ def test_test_limit():
         assert tool.outcome == "gave_up" and test.outcome == "filled"
 
     run(main())
+
+
+def test_path_key_with_no_tool_call():
+    """A rollout that ran no command still gets a test key: its test runs on the
+    untouched container, so every such sibling of a task shares one key."""
+    pytest.importorskip("tvclient")
+    from rsched.workloads.base import cache_path, path_key
+
+    assert cache_path([]) == []
+    assert path_key("t", []) == path_key("t", [])
+    assert path_key("t", []) != path_key("u", [])
