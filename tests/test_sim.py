@@ -376,3 +376,39 @@ def test_gpu_background_load_slows_generation(siblings):
     busy = summarize(simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared", gpu_bg=50))
     assert busy["makespan_total"] >= calm["makespan_total"]
 
+
+
+def test_hold_est_needs_history(siblings):
+    """At B's call nothing has finished yet, so there is no estimate: hold:est alone doesn't
+    wait, and hold:est+hold:inf falls back to a plain hold."""
+    run = load_run(siblings)
+    alone = summarize(simulate(run, Policy.parse("hold:est"), sandbox="fixed"))
+    assert alone["tool"]["timing"] == 1 and alone["tool"]["wait_s"] == 0.0
+    capped = summarize(simulate(run, Policy.parse("hold:est+hold:inf"), sandbox="fixed"))
+    assert capped["tool"]["hits"] == 1
+    with pytest.raises(ValueError):
+        Policy.parse("hold:est+hold:cost")
+
+
+def test_test_limit_separate_from_tool_limit(tmp_path):
+    """B's test is identical to A's (same history) and A's test runs 20 s: hold:10 gives up on
+    it, hold:10+test:inf waits and hits. Tool calls keep the 10 s limit."""
+    a = [("gen", 0, 1, {}), ("score", 1, 21, {})]
+    b = [("gen", 0, 2, {}), ("score", 2, 22, {})]
+    run = load_run(_write(tmp_path, [("A", a), ("B", b)]))
+    short = summarize(simulate(run, Policy.parse("hold:10"), sandbox="fixed"))
+    split = summarize(simulate(run, Policy.parse("hold:10+test:inf"), sandbox="fixed"))
+    assert short["test"]["hits"] == 0
+    assert split["test"]["hits"] == 1
+    assert Policy.parse("hold:10+test:inf").hold_tau == 10.0
+    assert Policy.parse("test:30").hold_tau == 0.0  # tests only
+
+
+def test_hold_est_with_test_limit(tmp_path):
+    """hold:est+test:inf: tests use the plain hold with no limit (no estimate needed)."""
+    a = [("gen", 0, 1, {}), ("score", 1, 21, {})]
+    b = [("gen", 0, 2, {}), ("score", 2, 22, {})]
+    run = load_run(_write(tmp_path, [("A", a), ("B", b)]))
+    assert summarize(simulate(run, Policy.parse("hold:est"), sandbox="fixed"))["test"]["hits"] == 0
+    assert summarize(simulate(run, Policy.parse("hold:est+test:inf"), sandbox="fixed"))["test"]["hits"] == 1
+
