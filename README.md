@@ -292,6 +292,22 @@ Model notes:
 - **`hold:10+test:inf`**: tool calls wait up to 10 s, reward tests without a limit. Tool calls are what can hang (the 600 s timeouts); tests are long (often over 10 s) and hold most of the reusable seconds. On all 8 runs (1.5B and 7B) and both container models, it saves almost exactly as much execution work as `hold:inf` (7B, free starts: −8% to −17%), with total time between −3.6% and +0.4%. It avoids `hold:inf`'s +25% on the 1.5B medium cache-off run, which came from a tool call that timed out. `hold:10` alone saves only 2–4% of execution work at 7B, because it gives up on tests.
 - **On the 7B runs** (`results/tbench_full_b4n8_qwen7B`, free starts), `hold:inf` gets all the reuse there is, the same hits and execution work saved as `oracle` (−9% to −17% execution seconds), at −0.7% to +0.4% total time: 7B has only 0–3 timed-out calls per run. `hold:10` misses most of the test reuse (tests take longer than 10 s), and `hold:est` gets fewer hits than `hold:inf`. `scout:30` costs +4% to +9%, and `group` changes nothing. A cap on how old the sibling's copy may get (60 or 120 s) was tried and dropped: it limits the timeout case but costs +1% to +5% elsewhere.
 - **`group` (batch-by-prompt)** routes all rollouts of a prompt to one vLLM replica (`--gpu shared`; `group+hold:10` combines it with hold). On the 1.5B Terminal-Bench runs it changes hits and total time by no more than ±0.2%, with or without busier GPUs (`--gpu-bg 8`, `24`: extra generations from other work on every replica; past the fitted curve, throughput is assumed saturated). Routing alone doesn't change when calls happen. Its likely real benefit, a shared prompt prefix in vLLM's prefix cache, isn't modelled.
+- **System changes beat reuse on total time** (`scripts/simulate_system.py`, against the recorded start lock and `default`). Reuse alone (`hold:10+test:inf`) is −1.8% to −4.4% on all 10 TB runs. The start queue and hung commands are bigger:
+
+  | Run (default policy)   | 2 start slots | 4 start slots | warm pool (`prestart`) | starts free | 180 s timeout | 300 s timeout | pool + 180 s |
+  | ---------------------- | ------------- | ------------- | ---------------------- | ----------- | ------------- | ------------- | ------------ |
+  | 1.5B easy, cache on    | −8.1%         | −11.5%        | −9.8%                  | −14.1%      | −42.4%        | −30.3%        | −52.2%       |
+  | 1.5B easy, cache off   | −12.3%        | −17.2%        | −14.5%                 | −21.1%      | −33.1%        | −23.6%        | −47.5%       |
+  | 1.5B medium, cache on  | −9.2%         | −13.3%        | −15.9%                 | −16.6%      | −33.0%        | −22.9%        | −49.0%       |
+  | 1.5B medium, cache off | −10.3%        | −15.0%        | −18.4%                 | −18.9%      | −28.6%        | −20.5%        | −47.0%       |
+  | 3B easy, cache on      | −7.9%         | −11.0%        | −12.5%                 | −13.1%      | −38.3%        | −27.4%        | −50.8%       |
+  | 3B easy, cache off     | −12.2%        | −17.1%        | −19.1%                 | −20.3%      | −26.9%        | −19.3%        | −46.1%       |
+  | 7B easy, cache on      | −14.0%        | −20.5%        | −23.6%                 | −24.9%      | −2.5%         | +0.0%         | −26.1%       |
+  | 7B easy, cache off     | −8.2%         | −11.7%        | −14.1%                 | −14.1%      | −15.9%        | −11.4%        | −30.0%       |
+  | 7B medium, cache on    | −9.7%         | −14.0%        | −16.6%                 | −17.0%      | −26.2%        | −17.0%        | −42.1%       |
+  | 7B medium, cache off   | −6.9%         | −9.8%         | −11.8%                 | −11.8%      | −25.3%        | −16.3%        | −37.1%       |
+
+  Start slots assume a start takes as long with K at once as alone. The warm pool starts each step's containers during the previous step's tail (the first step's during initialization) and gets 75–100% of the free-start ceiling. The timeout rows cut commands and assume later turns are unchanged. Commands that finish normally take 0.6–1.2 s (median) and 4–57 s (p99). A 180 s limit cuts every 600 s hang and at most 1 normal command per easy run, but 3–7 on medium (`pip install torch`, a kernel build), so medium should use 300 s.
 - **Total time change has a 95% bootstrap interval over steps** (`total_change_ci`). It shows how much a total rests on a few steps, such as one 600 s timeout. It doesn't cover run-to-run variation, which needs repeated runs.
 
 Validation (`scripts/validate_sim.py`):
