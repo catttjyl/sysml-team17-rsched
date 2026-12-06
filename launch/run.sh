@@ -44,7 +44,8 @@ case "$WORKLOAD" in
     if [ -f "$DATA_DIR/tasks.json" ]; then  # Terminal-Bench 1: run in containers
       export RSCHED_TERMINAL_TASKS="$DATA_DIR/tasks.json"
       export RSCHED_SANDBOX_BACKEND=podman
-      export RSCHED_CMD_TIMEOUT="${RSCHED_CMD_TIMEOUT:-600}"
+      export RSCHED_CMD_TIMEOUT="${RSCHED_CMD_TIMEOUT:-600}"  # per-command limit (s); 180 cuts only hung commands on easy
+      export RSCHED_START_SLOTS="${RSCHED_START_SLOTS:-1}"    # container starts at once (1: one node-wide flock)
     fi
     TOOLS="$RSCHED_HOME/configs/terminal_tools.yaml" ;;
   *) echo "unknown WORKLOAD=$WORKLOAD"; exit 1 ;;
@@ -57,7 +58,8 @@ case "$OFFLOAD" in
 esac
 
 # --- node check: /tmp is memory-backed, so it shares RAM with OFFLOAD=1 ------
-{ echo "node: $(hostname)"; free -g; df -h /tmp; } | tee "$RUN_DIR/node.txt"
+{ echo "node: $(hostname)"; free -g; df -h /tmp
+  echo "RSCHED_CMD_TIMEOUT=${RSCHED_CMD_TIMEOUT:-} RSCHED_START_SLOTS=${RSCHED_START_SLOTS:-}"; } | tee "$RUN_DIR/node.txt"
 if [ "${RSCHED_SANDBOX_BACKEND:-}" = podman ]; then
   tmp_gb=$(df -BG --output=avail /tmp | tail -1 | tr -dc 0-9)
   if [ "$tmp_gb" -lt "$MIN_TMP_GB" ]; then

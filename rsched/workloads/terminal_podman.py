@@ -15,7 +15,10 @@ processes, because `commit` only saves the filesystem.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import fcntl
 import os
+import random
 import re
 import time
 import uuid
@@ -42,6 +45,9 @@ PODMAN_TIMEOUT_S = 300.0
 # sequence number", so starts on a node go one at a time, across all workers.
 # Always under /tmp: a shared lock can't depend on each process's TMPDIR.
 START_LOCK = f"/tmp/rsched-podman-start-{os.getuid()}.lock"
+# RSCHED_START_SLOTS=K lets K starts run at once (K lock files instead of one).
+# The simulator's ``start_slots`` models this. Pasta failures are retried below.
+START_SLOTS = max(1, int(os.environ.get("RSCHED_START_SLOTS", "1")))
 START_ATTEMPTS = 3
 MAX_EXEC_OUTPUT_BYTES = 10_000_000  # far above what's kept: see MAX_OUTPUT_CHARS in terminal.py
 # Extra time for podman itself, on top of the timeout enforced inside the container.
@@ -92,6 +98,41 @@ async def podman(*args: str, timeout: float = PODMAN_TIMEOUT_S, prefix: tuple[st
     return out
 
 
+@contextlib.asynccontextmanager
+async def start_slot(slots: int = START_SLOTS, poll_s: float = 0.05):
+    """Hold one of ``slots`` node-wide start locks (slots > 1 only). Polls without
+    blocking the event loop. The lock fd is close-on-exec, so podman's detached
+    helpers don't inherit it."""
+    paths = [f"{START_LOCK}.{i}" for i in range(slots)]
+    while True:
+        first = random.randrange(slots)
+        for path in paths[first:] + paths[:first]:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                continue
+            try:
+                yield path
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+            return
+        await asyncio.sleep(poll_s)
+
+
+async def _podman_run(*args: str) -> str:
+    """``podman run`` behind the start lock: one flock (the default) or one of
+    RSCHED_START_SLOTS slots."""
+    if START_SLOTS == 1:
+        # -o: don't pass the lock to podman's detached helpers, which would
+        # keep it held for the container's whole life.
+        return await podman(*args, prefix=("flock", "-o", START_LOCK))
+    async with start_slot():
+        return await podman(*args)
+
+
 class PodmanSandbox(Sandbox):
     async def start(self) -> None:
         image = self.env_id or get_task(self.task_name).image
@@ -99,13 +140,10 @@ class PodmanSandbox(Sandbox):
         for attempt in range(1, START_ATTEMPTS + 1):
             name = CONTAINER_PREFIX + uuid.uuid4().hex[:16]
             try:
-                await podman(
+                await _podman_run(
                     "run", "-d", "--name", name, "--entrypoint=", "--pull=never", "--stop-timeout=0",
                     "--env", f"TEST_DIR={TEST_DIR}", "--env", "TERM=dumb",
                     image, "sleep", "infinity",
-                    # -o: don't pass the lock to podman's detached helpers, which would
-                    # keep it held for the container's whole life.
-                    prefix=("flock", "-o", START_LOCK),
                 )  # fmt: skip
                 break
             except RuntimeError as e:
