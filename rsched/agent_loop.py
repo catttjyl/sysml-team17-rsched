@@ -141,7 +141,7 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
                 # the terminal test is a cached call too: hold on a sibling's identical test
                 test_key = "test|" + path_key(task_id, self._history) if self.workload.name == "terminal" else None
                 th = time.time()
-                held = await self.sched.hold(test_key) if test_key else HoldResult()
+                held = await self.sched.hold(test_key, test=True) if test_key else HoldResult()
                 token = self.sched.begin(test_key) if test_key else None
                 ts = time.time()
                 try:

@@ -10,6 +10,8 @@ The same policies as the simulator (``rsched/sim/engine.py``), run for real:
 ``scout:<tau>``        per group, the first rollout to start is the scout; its
                        siblings start once the scout's first tool call or test
                        finishes (or the scout ends), or after tau seconds
+``hold:<a>+test:<b>``  tool calls wait up to a s, reward tests up to b s
+                       (``hold:10+test:inf``: tool calls can hang, tests are long)
 ``scout:<a>+hold:<b>`` both
 
 Set with ``RSCHED_POLICY`` (default ``default``). Policies only apply with the
@@ -38,24 +40,27 @@ class Policy:
     name: str = "default"
     hold_tau: float = 0.0  # 0: never hold
     scout_tau: Optional[float] = None  # None: no scout
+    test_tau: Optional[float] = None  # hold limit for reward tests; None: same as hold_tau
 
     @classmethod
     def parse(cls, spec: str) -> "Policy":
         spec = (spec or "default").strip()
-        hold, scout = 0.0, None
+        hold, scout, test = 0.0, None, None
         if spec != "default":
             for part in spec.split("+"):
                 kind, _, val = part.partition(":")
-                if kind not in ("hold", "scout") or not val:
-                    raise ValueError(f"unknown policy part {part!r} in {spec!r} (want hold:<s> or scout:<s>)")
+                if kind not in ("hold", "scout", "test") or not val:
+                    raise ValueError(f"unknown policy part {part!r} in {spec!r} (want hold:<s>, test:<s> or scout:<s>)")
                 tau = math.inf if val == "inf" else float(val)
                 if tau <= 0:
                     raise ValueError(f"{part!r}: tau must be > 0")
                 if kind == "hold":
                     hold = tau
+                elif kind == "test":
+                    test = tau
                 else:
                     scout = tau
-        return cls(spec, hold, scout)
+        return cls(spec, hold, scout, test)
 
 
 @dataclass
@@ -82,13 +87,15 @@ class Scheduler:
         self._groups: dict[str, _Group] = {}
 
     # ------------------------------------------------------------------ hold
-    async def hold(self, key: str) -> HoldResult:
-        """Wait for a sibling's running copy of ``key``, at most once, up to hold_tau."""
+    async def hold(self, key: str, test: bool = False) -> HoldResult:
+        """Wait for a sibling's running copy of ``key``, at most once, up to the limit
+        (test_tau for a reward test if set, else hold_tau)."""
+        limit = self.policy.test_tau if test and self.policy.test_tau is not None else self.policy.hold_tau
         ev = self._inflight.get(key)
-        if ev is None or self.policy.hold_tau <= 0:
+        if ev is None or limit <= 0:
             return HoldResult()
         t0 = time.monotonic()
-        tau = None if math.isinf(self.policy.hold_tau) else self.policy.hold_tau
+        tau = None if math.isinf(limit) else limit
         try:
             await asyncio.wait_for(asyncio.shield(ev.wait()), tau)
             outcome = "filled"

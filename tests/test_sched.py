@@ -133,3 +133,23 @@ def test_many_waiters_one_filler():
         assert all(r.outcome == "filled" for r in res)
 
     run(main())
+
+
+def test_test_limit():
+    p = Policy.parse("hold:0.05+test:inf")
+    assert (p.hold_tau, p.test_tau) == (0.05, math.inf)
+
+    async def main():
+        s = Scheduler(p)
+        tok = s.begin("t")
+
+        async def filler():
+            await asyncio.sleep(0.15)
+            s.end("t", tok)
+
+        asyncio.get_running_loop().create_task(filler())
+        tool = await s.hold("t")  # tool limit 0.05 s: gives up
+        test = await s.hold("t", test=True)  # no limit for tests: waits for the filler
+        assert tool.outcome == "gave_up" and test.outcome == "filled"
+
+    run(main())

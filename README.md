@@ -154,6 +154,7 @@ python scripts/plot_results.py results/sql_full_n16
 | `default` | veRL as is |
 | `hold:<s>` | Before running a call, if a sibling is already running the same call (same cache key), wait up to `<s>` seconds for it, then look it up. A call waits at most once. `hold:inf` has no limit. Applies to the Terminal-Bench test too. |
 | `scout:<s>` | The first rollout of each group to start is the scout. Its siblings start once the scout's first tool call or test finishes, or after `<s>` seconds. |
+| `hold:<a>+test:<b>` | Tool calls wait up to `<a>` s, reward tests up to `<b>` s. `hold:10+test:inf` is the simulator's best policy: tool calls can hang, tests are long. |
 | `scout:<a>+hold:<b>` | Both |
 
 ```bash
