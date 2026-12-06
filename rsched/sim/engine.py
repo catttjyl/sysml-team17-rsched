@@ -53,6 +53,8 @@ Policies
 ``group``            batch-by-prompt: all rollouts of a group go to one vLLM replica
                      (gpu="shared"; each new group takes the replica with the fewest
                      groups). Combine with others: ``group+hold:10``
+``hold:<a>+test:<b>`` tool calls wait up to a s, reward tests up to b s (e.g.
+                     ``hold:10+test:inf``: tool calls can hang, tests are long)
 ``hold:cost``        wait only if the fill will be visible before this rollout could
                      finish the call itself (sandbox start + replay + command).
                      An oracle: it uses the call's true command time
@@ -80,11 +82,12 @@ class Policy:
     scout_tau: Optional[float] = None
     hold_cost: bool = False
     oracle: bool = False
+    test_tau: Optional[float] = None  # test:<tau>: hold limit for reward tests (None: same as hold_tau)
     group: bool = False  # batch-by-prompt: route a group's rollouts to one replica (gpu="shared")
 
     @classmethod
     def parse(cls, spec: str) -> "Policy":
-        hold, scout, cost, group = 0.0, None, False, False
+        hold, scout, cost, group, test = 0.0, None, False, False, None
         if spec == "oracle":
             return cls(spec, oracle=True)
         for part in spec.split("+"):
@@ -102,9 +105,11 @@ class Policy:
                 hold = val
             elif kind == "scout":
                 scout = val
+            elif kind == "test":
+                test = val
             else:
                 raise ValueError(f"unknown policy {part!r}")
-        return cls(spec, hold, scout, cost, group=group)
+        return cls(spec, hold, scout, cost, test_tau=test, group=group)
 
 
 @dataclass
@@ -396,15 +401,16 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                     continue
             elif pend is not None and r.waited_i != r.i and not policy.hold_cost:
                 remaining = pend - now
-                if remaining <= policy.hold_tau:
+                tau = policy.test_tau if s.kind == "score" and policy.test_tau is not None else policy.hold_tau
+                if remaining <= tau:
                     r.wait_acc += remaining
                     r.waited_i = r.i
                     push(pend, r)
                     continue
-                if policy.hold_tau > 0:
-                    r.wait_acc += policy.hold_tau
+                if tau > 0:
+                    r.wait_acc += tau
                     r.waited_i = r.i  # give up after tau
-                    push(now + policy.hold_tau, r)
+                    push(now + tau, r)
                     continue
             # execute
             outcome = "timing" if fe is not None else ("cold" if s.cacheable else "uncacheable")
