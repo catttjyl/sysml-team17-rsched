@@ -153,3 +153,26 @@ def test_test_limit():
         assert tool.outcome == "gave_up" and test.outcome == "filled"
 
     run(main())
+
+
+def test_test_key_without_tool_calls():
+    """A rollout that answers without any tool call still gets a test key (crashed before)."""
+    import pytest
+
+    pytest.importorskip("tvclient")
+    from rsched.workloads.base import test_key
+
+    class C:
+        def __init__(self, s, m):
+            self.s, self.m = s, m
+
+        def serialize(self):
+            return self.s
+
+        def will_mutate_state(self):
+            return self.m
+
+    assert test_key("t", []) == test_key("t", [])
+    assert test_key("t", []) != test_key("u", [])
+    # only state-changing calls decide the test's key
+    assert test_key("t", [C("ls", False), C("touch a", True)]) == test_key("t", [C("touch a", True)])

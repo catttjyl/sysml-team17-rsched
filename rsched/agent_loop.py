@@ -37,6 +37,7 @@ from verl.tools.schemas import ToolResponse
 from rsched.sched import HoldResult, get_scheduler
 from rsched.timeline import get_timeline
 from rsched.workloads import DirectExecutor, cache_path, get_workload, path_key
+from rsched.workloads.base import test_key as make_test_key
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
@@ -139,7 +140,7 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
                 n_tools = len(self._history)
                 messages = self._agent_data.messages if self._agent_data is not None else []
                 # the terminal test is a cached call too: hold on a sibling's identical test
-                test_key = "test|" + path_key(task_id, self._history) if self.workload.name == "terminal" else None
+                test_key = make_test_key(task_id, self._history) if self.workload.name == "terminal" else None
                 th = time.time()
                 held = await self.sched.hold(test_key, test=True) if test_key else HoldResult()
                 token = self.sched.begin(test_key) if test_key else None
