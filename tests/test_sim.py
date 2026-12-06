@@ -351,3 +351,15 @@ def test_gpu_background_load_slows_generation(siblings):
     calm = summarize(simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared"))
     busy = summarize(simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared", gpu_bg=50))
     assert busy["makespan_total"] >= calm["makespan_total"]
+
+
+def test_hold_est_needs_history(siblings):
+    """At B's call nothing has finished yet, so there is no estimate: hold:est alone doesn't
+    wait, and hold:est+hold:inf falls back to a plain hold."""
+    run = load_run(siblings)
+    alone = summarize(simulate(run, Policy.parse("hold:est"), sandbox="fixed"))
+    assert alone["tool"]["timing"] == 1 and alone["tool"]["wait_s"] == 0.0
+    capped = summarize(simulate(run, Policy.parse("hold:est+hold:inf"), sandbox="fixed"))
+    assert capped["tool"]["hits"] == 1
+    with pytest.raises(ValueError):
+        Policy.parse("hold:est+hold:cost")
