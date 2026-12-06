@@ -335,3 +335,78 @@ def test_policy_run_waits_are_dropped(tmp_path):
     # replayed under default, B's call is a timing miss again (A is still running k1 at t=2)
     s = summarize(simulate(run, Policy.parse("default"), sandbox="fixed"))
     assert s["tool"]["timing"] == 1
+
+
+def test_oracle_turns_timing_miss_into_free_hit(siblings):
+    run = load_run(siblings)
+    o = summarize(simulate(run, Policy.parse("oracle"), sandbox="fixed"))
+    h = summarize(simulate(run, Policy.parse("hold:inf"), sandbox="fixed"))
+    assert o["tool"]["hits"] == 1 and o["tool"]["timing"] == 0
+    assert o["tool"]["wait_s"] == 0.0
+    assert o["makespan_total"] <= h["makespan_total"]  # no waiting: never slower than holding
+
+
+def test_total_change_ci():
+    from rsched.sim.metrics import total_change_ci
+
+    base = {"makespans": [10.0] * 19 + [100.0]}
+    same = {"makespans": list(base["makespans"])}
+    assert total_change_ci(same, base) == (0.0, 0.0)
+    # one step 600 s slower: the point estimate is large, but the interval shows it rests on one step
+    bad = {"makespans": [10.0] * 19 + [700.0]}
+    lo, hi = total_change_ci(bad, base)
+    assert lo < 1.0 < hi
+
+
+def test_group_routes_siblings_to_one_replica(siblings):
+    run = load_run(siblings)
+    res = simulate(run, Policy.parse("group"), sandbox="fixed", gpu="shared")
+    assert len(set(res.replica_of.values())) == 1  # one group: one replica
+    spread = simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared")
+    assert len(set(spread.replica_of.values())) == 2  # veRL's least-loaded routing spreads them
+    with pytest.raises(ValueError):
+        simulate(run, Policy.parse("group"), gpu="fixed")
+
+
+def test_gpu_background_load_slows_generation(siblings):
+    run = load_run(siblings)
+    with pytest.raises(ValueError):
+        simulate(run, Policy.parse("default"), gpu="fixed", gpu_bg=4)
+    calm = summarize(simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared"))
+    busy = summarize(simulate(run, Policy.parse("default"), sandbox="fixed", gpu="shared", gpu_bg=50))
+    assert busy["makespan_total"] >= calm["makespan_total"]
+
+
+def test_hold_est_needs_history(siblings):
+    """At B's call nothing has finished yet, so there is no estimate: hold:est alone doesn't
+    wait, and hold:est+hold:inf falls back to a plain hold."""
+    run = load_run(siblings)
+    alone = summarize(simulate(run, Policy.parse("hold:est"), sandbox="fixed"))
+    assert alone["tool"]["timing"] == 1 and alone["tool"]["wait_s"] == 0.0
+    capped = summarize(simulate(run, Policy.parse("hold:est+hold:inf"), sandbox="fixed"))
+    assert capped["tool"]["hits"] == 1
+    with pytest.raises(ValueError):
+        Policy.parse("hold:est+hold:cost")
+
+
+def test_test_limit_separate_from_tool_limit(tmp_path):
+    """B's test is identical to A's (same history) and A's test runs 20 s: hold:10 gives up on
+    it, hold:10+test:inf waits and hits. Tool calls keep the 10 s limit."""
+    a = [("gen", 0, 1, {}), ("score", 1, 21, {})]
+    b = [("gen", 0, 2, {}), ("score", 2, 22, {})]
+    run = load_run(_write(tmp_path, [("A", a), ("B", b)]))
+    short = summarize(simulate(run, Policy.parse("hold:10"), sandbox="fixed"))
+    split = summarize(simulate(run, Policy.parse("hold:10+test:inf"), sandbox="fixed"))
+    assert short["test"]["hits"] == 0
+    assert split["test"]["hits"] == 1
+    assert Policy.parse("hold:10+test:inf").hold_tau == 10.0
+    assert Policy.parse("test:30").hold_tau == 0.0  # tests only
+
+
+def test_hold_est_with_test_limit(tmp_path):
+    """hold:est+test:inf: tests use the plain hold with no limit (no estimate needed)."""
+    a = [("gen", 0, 1, {}), ("score", 1, 21, {})]
+    b = [("gen", 0, 2, {}), ("score", 2, 22, {})]
+    run = load_run(_write(tmp_path, [("A", a), ("B", b)]))
+    assert summarize(simulate(run, Policy.parse("hold:est"), sandbox="fixed"))["test"]["hits"] == 0
+    assert summarize(simulate(run, Policy.parse("hold:est+test:inf"), sandbox="fixed"))["test"]["hits"] == 1

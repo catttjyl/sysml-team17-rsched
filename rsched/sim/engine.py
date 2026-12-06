@@ -47,6 +47,18 @@ Policies
 --------
 ``default``          never wait (what veRL does today)
 ``hold:<tau>``       bounded delay: wait up to tau s for an in-flight filler
+``oracle``           every timing miss is a free, instant hit: no wait, no execution.
+                     Not a real policy (it would need to know the future); the
+                     ceiling any reuse schedule could reach on this trace
+``group``            batch-by-prompt: all rollouts of a group go to one vLLM replica
+                     (gpu="shared"; each new group takes the replica with the fewest
+                     groups). Combine with others: ``group+hold:10``
+``hold:est``         hold:cost without the oracle: command times are estimated from
+                     executions already finished in this run (median for the same
+                     call, else the same task, else the run); a copy past its
+                     predicted end is not waited on. ``hold:est+hold:10`` caps it
+``hold:<a>+test:<b>`` tool calls wait up to a s, reward tests up to b s (e.g.
+                     ``hold:10+test:inf``: tool calls can hang, tests are long)
 ``hold:cost``        wait only if the fill will be visible before this rollout could
                      finish the call itself (sandbox start + replay + command).
                      An oracle: it uses the call's true command time
@@ -61,6 +73,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import math
+import statistics
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -73,14 +86,26 @@ class Policy:
     hold_tau: float = 0.0
     scout_tau: Optional[float] = None
     hold_cost: bool = False
+    oracle: bool = False
+    hold_est: bool = False  # hold:est: hold:cost with estimated command times (no oracle)
+    test_tau: Optional[float] = None  # test:<tau>: hold limit for reward tests (None: same as hold_tau)
+    group: bool = False  # batch-by-prompt: route a group's rollouts to one replica (gpu="shared")
 
     @classmethod
     def parse(cls, spec: str) -> "Policy":
-        hold, scout, cost = 0.0, None, False
+        hold, scout, cost, group, est, test = 0.0, None, False, False, False, None
+        if spec == "oracle":
+            return cls(spec, oracle=True)
         for part in spec.split("+"):
             kind, _, arg = part.partition(":")
             if kind == "hold" and arg == "cost":
                 cost = True
+                continue
+            if kind == "hold" and arg == "est":
+                est = True
+                continue
+            if kind == "group" and not arg:
+                group = True
                 continue
             val = math.inf if arg in ("", "inf") else float(arg)
             if kind == "default":
@@ -89,9 +114,13 @@ class Policy:
                 hold = val
             elif kind == "scout":
                 scout = val
+            elif kind == "test":
+                test = val
             else:
                 raise ValueError(f"unknown policy {part!r}")
-        return cls(spec, hold, scout, cost)
+        if cost and est:
+            raise ValueError("hold:cost and hold:est are alternatives")
+        return cls(spec, hold, scout, cost, test_tau=test, hold_est=est, group=group)
 
 
 @dataclass
@@ -173,17 +202,43 @@ def lock_service(run: Run) -> float:
     return run.sandbox_svc
 
 
-def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed") -> SimResult:
+def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed", gpu_bg: float = 0.0) -> SimResult:
+    """``gpu_bg``: with gpu="shared", generations from other work already running on
+    every replica (a busier GPU than the trace had). Beyond the fitted curve's last
+    load, throughput is assumed saturated: per-sequence speed falls as 1/load."""
     if sandbox not in ("queue", "fixed", "free"):
         raise ValueError(f"sandbox must be 'queue', 'fixed' or 'free', not {sandbox!r}")
     if gpu not in ("fixed", "shared"):
         raise ValueError(f"gpu must be 'fixed' or 'shared', not {gpu!r}")
+    if gpu_bg < 0 or (gpu_bg and gpu != "shared"):
+        raise ValueError("gpu_bg needs gpu='shared' and must be >= 0")
+    if policy.group and gpu != "shared":
+        raise ValueError("the group policy routes generations: it needs gpu='shared'")
+    n_curve = len(run.gpu.speeds)
+
+    def rel_at(load: int) -> float:
+        x = load + gpu_bg
+        if x <= n_curve:
+            return run.gpu.relative(x)
+        return run.gpu.relative(n_curve) * n_curve / x  # saturated: constant aggregate throughput
+
     if not run.has_lock and sandbox == "queue":
         sandbox = "fixed"  # no podman starts in this trace: nothing to queue
     svc = lock_service(run) if sandbox == "queue" else 0.0
     res = SimResult(run, policy)
     fill_end: dict[str, float] = {}  # key -> earliest time a started execution's result is visible
     inflight: dict[str, list[float]] = {}  # key -> when each started execution ends or becomes visible
+    predicted: dict[str, list[Optional[float]]] = {}  # hold:est: key -> each execution's predicted end, same order
+    done_execs: list[tuple[float, str, str, float]] = []  # hold:est: (end, task, key, command s) of executions
+
+    def est_cmd(task: str, key: str, now: float) -> Optional[float]:
+        """hold:est: command time estimated from executions finished by now: same call, else same
+        task, else the whole run (medians). None before anything has finished."""
+        fin = [(t, k, c) for e, t, k, c in done_execs if e <= now]
+        for pick in ([c for t, k, c in fin if k == key], [c for t, k, c in fin if t == task], [c for _, _, c in fin]):
+            if pick:
+                return statistics.median(pick)
+        return None
     lock_free = -math.inf  # sandbox start lock, shared across steps
     t = 0.0
     for si, step in enumerate(run.steps):
@@ -203,6 +258,8 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
             waiters = {u: [] for u in scout_of}
 
         cancelled: set[int] = set()
+        group_replica: dict[str, int] = {}  # policy.group: uid -> replica, per step
+        n_groups = [0] * run.replicas
 
         def push(when: float, r: _R, tag: str = "run") -> int:
             eid = next(ctr)
@@ -218,7 +275,7 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
 
         def gpu_advance(k: int, now: float) -> None:
             if active[k]:
-                rel = run.gpu.relative(len(active[k]))
+                rel = rel_at(len(active[k]))
                 for st in active[k].values():
                     st[0] -= rel * (now - st[1])
                     st[1] = now
@@ -226,7 +283,7 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
         def gpu_reschedule(k: int, now: float) -> None:
             """Replica k's load changed: cancel each running generation's end and schedule the new one."""
             if active[k]:
-                rel = run.gpu.relative(len(active[k]))
+                rel = rel_at(len(active[k]))
                 for rr, st in active[k].items():
                     cancelled.add(rr.gen_event)
                     rr.gen_event = push(now + max(0.0, st[0]) / rel, rr, "gen_end")
@@ -289,7 +346,15 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                 continue
             s = segs[r.i]
             if s.kind == "gen" and gpu == "shared":
-                if r.replica < 0:  # veRL: sticky to the replica with the fewest requests in flight
+                if r.replica < 0 and policy.group and r.ro.uid in group_replica:
+                    r.replica = group_replica[r.ro.uid]  # batch-by-prompt: join the group's replica
+                    res.replica_of[r.ro.id] = r.replica
+                elif r.replica < 0 and policy.group:  # a new group: replica with the fewest groups, then load
+                    r.replica = min(range(run.replicas), key=lambda j: (n_groups[j], len(active[j]), j))
+                    group_replica[r.ro.uid] = r.replica
+                    n_groups[r.replica] += 1
+                    res.replica_of[r.ro.id] = r.replica
+                elif r.replica < 0:  # veRL: sticky to the replica with the fewest requests in flight
                     loads = [len(a) for a in active]
                     r.replica = loads.index(min(loads))
                     res.replica_of[r.ro.id] = r.replica
@@ -328,9 +393,51 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                 continue
             # an execution of this key is in flight (it may time out and insert nothing)
             pend = min((x for x in inflight.get(s.key, ()) if x > now), default=None) if s.key else None
+            # oracle: every timing miss is a free, instant hit (the ceiling for any reuse schedule)
+            if policy.oracle and fe is not None:
+                if s.kind == "score":
+                    lat = run.test_hit_latency if r.has_sandbox else run.test_hit_latency_cold
+                else:
+                    lat = run.hit_latency
+                _record(res, si, r, s, now, now + lat, "hit", 0.0, 0.0, 0.0, 0.0)
+                if s.snap:
+                    r.stale = r.hist = 0.0
+                    r.has_sandbox = False
+                else:
+                    r.stale += s.cmd_s
+                    r.hist += s.cmd_s
+                r.i += 1
+                push(now + lat, r)
+                gate_after(r, s, now + lat)
+                continue
             # A call waits at most once: if the execution it waited for inserts nothing (a timeout),
             # it runs the call itself rather than queueing behind a sibling's retry.
-            if pend is not None and r.waited_i != r.i and policy.hold_cost:
+            # with test:<tau>, reward tests use the plain hold and its test limit under any policy
+            plain_test = s.kind == "score" and policy.test_tau is not None
+            if pend is not None and r.waited_i != r.i and policy.hold_est and not plain_test:
+                # like hold:cost, but with estimated times: the sibling's copy should end at its
+                # predicted end; my own run would take container start + replay + estimated command
+                est = est_cmd(r.ro.task, s.key, now)
+                lst = inflight[s.key]
+                pe = predicted[s.key][lst.index(pend)]
+                if est is None or pe is None:  # no estimate yet: plain bounded hold
+                    limit = policy.hold_tau
+                else:
+                    own = _local_cost(r, s, now, sandbox, svc, lock_free) - s.cmd_s + est
+                    # a copy past its predicted end may hang: don't wait on it
+                    limit = own if now < pe <= now + own else 0.0
+                    if policy.hold_tau > 0:
+                        limit = min(limit, policy.hold_tau)
+                if limit > 0:
+                    r.waited_i = r.i
+                    if pend - now <= limit:
+                        r.wait_acc += pend - now
+                        push(pend, r)
+                    else:  # the estimate was wrong: give up after limit
+                        r.wait_acc += limit
+                        push(now + limit, r)
+                    continue
+            elif pend is not None and r.waited_i != r.i and policy.hold_cost:
                 limit = _local_cost(r, s, now, sandbox, svc, lock_free)
                 if policy.hold_tau > 0:  # hold:cost+hold:<tau>: both limits apply
                     limit = min(limit, policy.hold_tau)
@@ -339,17 +446,18 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                     r.waited_i = r.i
                     push(pend, r)
                     continue
-            elif pend is not None and r.waited_i != r.i and not policy.hold_cost:
+            elif pend is not None and r.waited_i != r.i and not policy.hold_cost and (not policy.hold_est or plain_test):
                 remaining = pend - now
-                if remaining <= policy.hold_tau:
+                tau = policy.test_tau if plain_test else policy.hold_tau
+                if remaining <= tau:
                     r.wait_acc += remaining
                     r.waited_i = r.i
                     push(pend, r)
                     continue
-                if policy.hold_tau > 0:
-                    r.wait_acc += policy.hold_tau
+                if tau > 0:
+                    r.wait_acc += tau
                     r.waited_i = r.i  # give up after tau
-                    push(now + policy.hold_tau, r)
+                    push(now + tau, r)
                     continue
             # execute
             outcome = "timing" if fe is not None else ("cold" if s.cacheable else "uncacheable")
@@ -368,6 +476,10 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                 fill_end[s.key] = min(fill_end.get(s.key, math.inf), end - s.fill_lead)
             if s.key:
                 inflight.setdefault(s.key, []).append(end - s.fill_lead if s.cacheable else end)
+                if policy.hold_est:
+                    e = est_cmd(r.ro.task, s.key, now)
+                    predicted.setdefault(s.key, []).append(None if e is None else now + sbx + replay + e)
+                    done_execs.append((end, r.ro.task, s.key, s.cmd_s))
             _record(res, si, r, s, now - r.wait_acc, end, outcome, r.wait_acc, s.cmd_s, sbx, replay)
             if s.error:  # the executor closes the sandbox; a new one must replay the history
                 r.has_sandbox = False
