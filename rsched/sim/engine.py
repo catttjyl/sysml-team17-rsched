@@ -57,6 +57,8 @@ Policies
                      executions already finished in this run (median for the same
                      call, else the same task, else the run); a copy past its
                      predicted end is not waited on. ``hold:est+hold:10`` caps it
+``hold:<a>+test:<b>`` tool calls wait up to a s, reward tests up to b s (e.g.
+                     ``hold:10+test:inf``: tool calls can hang, tests are long)
 ``hold:cost``        wait only if the fill will be visible before this rollout could
                      finish the call itself (sandbox start + replay + command).
                      An oracle: it uses the call's true command time
@@ -86,11 +88,12 @@ class Policy:
     hold_cost: bool = False
     oracle: bool = False
     hold_est: bool = False  # hold:est: hold:cost with estimated command times (no oracle)
+    test_tau: Optional[float] = None  # test:<tau>: hold limit for reward tests (None: same as hold_tau)
     group: bool = False  # batch-by-prompt: route a group's rollouts to one replica (gpu="shared")
 
     @classmethod
     def parse(cls, spec: str) -> "Policy":
-        hold, scout, cost, group, est = 0.0, None, False, False, False
+        hold, scout, cost, group, est, test = 0.0, None, False, False, False, None
         if spec == "oracle":
             return cls(spec, oracle=True)
         for part in spec.split("+"):
@@ -111,11 +114,13 @@ class Policy:
                 hold = val
             elif kind == "scout":
                 scout = val
+            elif kind == "test":
+                test = val
             else:
                 raise ValueError(f"unknown policy {part!r}")
         if cost and est:
             raise ValueError("hold:cost and hold:est are alternatives")
-        return cls(spec, hold, scout, cost, hold_est=est, group=group)
+        return cls(spec, hold, scout, cost, test_tau=test, hold_est=est, group=group)
 
 
 @dataclass
@@ -407,7 +412,9 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                 continue
             # A call waits at most once: if the execution it waited for inserts nothing (a timeout),
             # it runs the call itself rather than queueing behind a sibling's retry.
-            if pend is not None and r.waited_i != r.i and policy.hold_est:
+            # with test:<tau>, reward tests use the plain hold and its test limit under any policy
+            plain_test = s.kind == "score" and policy.test_tau is not None
+            if pend is not None and r.waited_i != r.i and policy.hold_est and not plain_test:
                 # like hold:cost, but with estimated times: the sibling's copy should end at its
                 # predicted end; my own run would take container start + replay + estimated command
                 est = est_cmd(r.ro.task, s.key, now)
@@ -439,17 +446,18 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                     r.waited_i = r.i
                     push(pend, r)
                     continue
-            elif pend is not None and r.waited_i != r.i and not policy.hold_cost and not policy.hold_est:
+            elif pend is not None and r.waited_i != r.i and not policy.hold_cost and (not policy.hold_est or plain_test):
                 remaining = pend - now
-                if remaining <= policy.hold_tau:
+                tau = policy.test_tau if plain_test else policy.hold_tau
+                if remaining <= tau:
                     r.wait_acc += remaining
                     r.waited_i = r.i
                     push(pend, r)
                     continue
-                if policy.hold_tau > 0:
-                    r.wait_acc += policy.hold_tau
+                if tau > 0:
+                    r.wait_acc += tau
                     r.waited_i = r.i  # give up after tau
-                    push(now + policy.hold_tau, r)
+                    push(now + tau, r)
                     continue
             # execute
             outcome = "timing" if fe is not None else ("cold" if s.cacheable else "uncacheable")
