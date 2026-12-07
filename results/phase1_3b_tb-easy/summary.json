@@ -1,8 +1,9 @@
 [
  {
-  "run": "P1i",
+  "run": "P1",
   "settings": "RSCHED_CMD_TIMEOUT=600 RSCHED_START_SLOTS=1 RSCHED_PRESTART=0 RSCHED_TRACE_TESTS=1",
   "policy": "default",
+  "config": "Baseline",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 1076,
@@ -30,9 +31,10 @@
   "sandbox_starts_pooled": ""
  },
  {
-  "run": "P2i",
+  "run": "P2",
   "settings": "RSCHED_CMD_TIMEOUT=600 RSCHED_START_SLOTS=1 RSCHED_PRESTART=0 RSCHED_TRACE_TESTS=1",
   "policy": "hold:10+test:inf",
+  "config": "Hold",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 1003,
@@ -60,9 +62,10 @@
   "sandbox_starts_pooled": ""
  },
  {
-  "run": "P3i",
+  "run": "P3",
   "settings": "RSCHED_CMD_TIMEOUT=600 RSCHED_START_SLOTS=1 RSCHED_PRESTART=0 RSCHED_TRACE_TESTS=1",
   "policy": "scout:10",
+  "config": "Scout",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 998,
@@ -90,9 +93,10 @@
   "sandbox_starts_pooled": ""
  },
  {
-  "run": "P4i",
+  "run": "P4",
   "settings": "RSCHED_CMD_TIMEOUT=600 RSCHED_START_SLOTS=4 RSCHED_PRESTART=0 RSCHED_TRACE_TESTS=1",
   "policy": "default",
+  "config": "Baseline + 4 parallel starts",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 862,
@@ -120,9 +124,10 @@
   "sandbox_starts_pooled": ""
  },
  {
-  "run": "P5i",
+  "run": "P5",
   "settings": "RSCHED_CMD_TIMEOUT=600 RSCHED_START_SLOTS=4 RSCHED_PRESTART=0 RSCHED_TRACE_TESTS=1",
   "policy": "hold:10+test:inf",
+  "config": "Hold + 4 parallel starts",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 1024,
@@ -150,9 +155,10 @@
   "sandbox_starts_pooled": ""
  },
  {
-  "run": "P6i",
+  "run": "P6",
   "settings": "RSCHED_CMD_TIMEOUT=180 RSCHED_START_SLOTS=4 RSCHED_PRESTART=0 RSCHED_TRACE_TESTS=1",
   "policy": "hold:10+test:inf",
+  "config": "Hold + 4 parallel starts + 180 s cmd limit",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 1096,
@@ -180,9 +186,10 @@
   "sandbox_starts_pooled": ""
  },
  {
-  "run": "P7i",
+  "run": "P7",
   "settings": "RSCHED_CMD_TIMEOUT=180 RSCHED_START_SLOTS=4 RSCHED_PRESTART=1 RSCHED_TRACE_TESTS=1",
   "policy": "hold:10+test:inf",
+  "config": "Hold + 4 parallel starts + 180 s cmd limit + warm pool",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 1006,

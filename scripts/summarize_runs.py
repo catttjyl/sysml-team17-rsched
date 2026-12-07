@@ -34,6 +34,27 @@ def node_settings(run_dir: str) -> str:
         return ""
 
 
+POLICY_NAMES = {"default": "Baseline", "hold:10+test:inf": "Hold", "scout:10": "Scout"}
+
+
+def config_label(policy: str, settings: str) -> str:
+    """Full name of a run's configuration: the scheduling policy, then every
+    system change that is on, e.g. "Hold + 4 parallel starts + warm pool"."""
+    kv = dict(x.split("=", 1) for x in settings.split() if "=" in x)
+    parts = [POLICY_NAMES.get(policy, policy)]
+    if kv.get("RSCHED_START_SLOTS", "1") not in ("", "1"):
+        parts.append(f"{kv['RSCHED_START_SLOTS']} parallel starts")
+    if kv.get("RSCHED_CMD_TIMEOUT", "600") not in ("", "600"):
+        parts.append(f"{kv['RSCHED_CMD_TIMEOUT']} s cmd limit")
+    if kv.get("RSCHED_PRESTART", "0") not in ("", "0"):
+        parts.append("warm pool")
+    if kv.get("RSCHED_IDLE_TIMEOUT_TEST", "0") not in ("", "0"):
+        parts.append(f"{kv['RSCHED_IDLE_TIMEOUT_TEST']} s idle test stop")
+    if kv.get("RSCHED_PRESTAGED_UV"):
+        parts.append("prestaged test tools")
+    return " + ".join(parts)
+
+
 def step_times(ev: list[dict]) -> list[float]:
     """Wall time of each step: groups (uids) in start order, `batch` groups per step."""
     starts = sorted((e["t"], e["uid"]) for e in ev if e["ev"] == "rollout_start")
@@ -90,9 +111,10 @@ def summarize(run_dir: str) -> dict:
     pool_steps = [e for e in ev if e["ev"] == "pool_step"]
     pooled = [e for e in tools if e.get("sandbox_pooled") is not None]
     return {
-        "run": os.path.basename(run_dir.rstrip("/")).split("_")[0],
+        "run": os.path.basename(run_dir.rstrip("/")).split("_")[0].rstrip("i"),
         "settings": node_settings(run_dir),
         "policy": rs[0].get("policy", ""),
+        "config": config_label(rs[0].get("policy", ""), node_settings(run_dir)),
         "rollouts": len(re_),
         "steps": len(steps),
         "tool_calls": term.get("tool_calls", len(tools)),
@@ -134,14 +156,14 @@ def num(x, d=0):
 def main() -> None:
     rows = [summarize(d) for d in sys.argv[1:]]
     print(
-        "| run | policy | tool hit rate | timing misses | tests run / 640 | test hit rate | test time (s) |"
+        "| run | configuration | tool hit rate | timing misses | tests run / 640 | test hit rate | test time (s) |"
         " test timeouts | setup share of test | train time (min) | mean step (s) | max step (s) |"
         " GPU util | reward | warm pool |"
     )
     print("|" + "---|" * 15)
     for r in rows:
         print(
-            f"| {r['run']} | `{r['policy']}` | {pct(r['tool_hit_rate'])} ({r['tool_hit']}/{r['tool_calls']}) |"
+            f"| {r['run']} | {r['config']} | {pct(r['tool_hit_rate'])} ({r['tool_hit']}/{r['tool_calls']}) |"
             f" {r['timing_miss']} | {r['tests_run']} | {pct(r['test_hit_rate'])} | {num(r['test_seconds'])} |"
             f" {r['test_timeouts']} | {pct(r['test_setup_share'])} | {num(r['train_minutes'], 1)} |"
             f" {num(r['mean_step_s'])} | {num(r['max_step_s'])} | {num(r['gpu_util_mean_pct'], 1)}% |"

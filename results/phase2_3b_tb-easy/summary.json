@@ -1,8 +1,9 @@
 [
  {
-  "run": "P7i",
+  "run": "P7",
   "settings": "RSCHED_CMD_TIMEOUT=180 RSCHED_START_SLOTS=4 RSCHED_PRESTART=1 RSCHED_TRACE_TESTS=1",
   "policy": "hold:10+test:inf",
+  "config": "Hold + 4 parallel starts + 180 s cmd limit + warm pool",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 1006,
@@ -30,9 +31,10 @@
   "sandbox_starts_pooled": "422/427"
  },
  {
-  "run": "Q1i",
+  "run": "Q1",
   "settings": "RSCHED_CMD_TIMEOUT=180 RSCHED_START_SLOTS=4 RSCHED_PRESTART=1 RSCHED_TRACE_TESTS=1 RSCHED_IDLE_TIMEOUT_CMD=0 RSCHED_IDLE_TIMEOUT_TEST=30 RSCHED_PRESTAGED_UV=",
   "policy": "hold:10+test:inf",
+  "config": "Hold + 4 parallel starts + 180 s cmd limit + warm pool + 30 s idle test stop",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 989,
@@ -60,9 +62,10 @@
   "sandbox_starts_pooled": "408/415"
  },
  {
-  "run": "Q2i",
+  "run": "Q2",
   "settings": "RSCHED_CMD_TIMEOUT=180 RSCHED_START_SLOTS=4 RSCHED_PRESTART=1 RSCHED_TRACE_TESTS=1 RSCHED_IDLE_TIMEOUT_CMD=0 RSCHED_IDLE_TIMEOUT_TEST=0 RSCHED_PRESTAGED_UV=/pscratch/sd/y/yz3387/rsched/data/tools/uv-0.7.13",
   "policy": "hold:10+test:inf",
+  "config": "Hold + 4 parallel starts + 180 s cmd limit + warm pool + prestaged test tools",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 968,
@@ -90,9 +93,10 @@
   "sandbox_starts_pooled": "396/406"
  },
  {
-  "run": "Q3i",
+  "run": "Q3",
   "settings": "RSCHED_CMD_TIMEOUT=180 RSCHED_START_SLOTS=4 RSCHED_PRESTART=1 RSCHED_TRACE_TESTS=1 RSCHED_IDLE_TIMEOUT_CMD=0 RSCHED_IDLE_TIMEOUT_TEST=30 RSCHED_PRESTAGED_UV=/pscratch/sd/y/yz3387/rsched/data/tools/uv-0.7.13",
   "policy": "hold:10+test:inf",
+  "config": "Hold + 4 parallel starts + 180 s cmd limit + warm pool + 30 s idle test stop + prestaged test tools",
   "rollouts": 640,
   "steps": 20,
   "tool_calls": 1062,
