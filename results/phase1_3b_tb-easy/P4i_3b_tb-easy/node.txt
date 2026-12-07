@@ -1,0 +1,7 @@
+node: nid200465
+               total        used        free      shared  buff/cache   available
+Mem:             503          21         487           0           1         481
+Swap:              0           0           0
+Filesystem      Size  Used Avail Use% Mounted on
+tmpfs           353G   33M  353G   1% /tmp
+RSCHED_CMD_TIMEOUT=600 RSCHED_START_SLOTS=4 RSCHED_PRESTART=0 RSCHED_TRACE_TESTS=1
