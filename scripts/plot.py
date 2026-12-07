@@ -19,8 +19,11 @@ Data figures (toy, full, full-1.5b):
   rollout_timelines  one GRPO group's timeline per workload, cache-on runs
   time_budget        mean seconds per rollout by segment (generation, sandbox, tool, test), cache-on runs
   siblings_<workload>  one GRPO group's timeline, the group with the most timing misses, cache-on runs
+  by_position_free_calls / _seconds  cache-on runs of every workload, free container starts, default policy:
+                     calls by position split by class, and a box plot of the seconds of each timing miss
   timing_free_<family> free container starts, default policy, one row per run (tb: easy and medium together):
-                     calls and command seconds by position split by class, and wait vs. run for each timing miss
+                     calls by position split by class, a box plot of the seconds of each timing miss by
+                     position, and wait vs. run for each timing miss
 
 Legacy n16 figures (full-1.5b only; SkyRL-SQL, 8 prompts × 16 rollouts, before and after the TCP_NODELAY fix):
   n16_tcp_nodelay_fix          median cold call and timing misses, before vs after the fix vs cache off
@@ -36,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+import textwrap
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -79,7 +83,7 @@ CACHES = {"on-nodelay": "cache on, after the TCP_NODELAY fix"}
 TAKEAWAYS = {
     "full": {
         "timing_free_tb": "timing misses sit at the first call and the reward test",
-        "timing_free_sql": "almost all timing misses are at the first call, and they are cheap",
+        "timing_free_sql": "all timing misses are at the first call, and they are cheap",
     },
     "full-1.5b": {
         "miss_classes": "Most tool calls miss cold; Timing misses are rare on SQL, "
@@ -702,8 +706,8 @@ def fig_budget(runs, out, title=None):
 # container start costs nothing), as in free_classes. The trace's own classes are not used. One row per run:
 #   calls by position       tool calls by position in the rollout (1 = first call) and the reward test,
 #                           split into hit / timing / cold (uncacheable calls count as cold)
-#   command seconds         the same split in execution seconds; a hit shows the seconds it saved,
-#                           a timing miss the seconds a wait could save
+#   seconds per call        box plot of the command seconds of each timing miss per position (log axis):
+#                           what waiting for the running copy instead would save
 #   wait, or run it?        one dot per timing miss: x = running it itself (command, plus replaying earlier
 #                           hits), y = waiting for the copy already running to become visible; below the
 #                           diagonal, waiting is faster. Log axes; waits under 0.05 s (or under half the
@@ -730,11 +734,12 @@ def timing_free_data(run) -> dict:
     def outcome(c):
         return c.outcome if c.outcome in ("hit", "timing") else "cold"
 
-    counts, seconds = defaultdict(Counter), defaultdict(Counter)
+    counts = defaultdict(Counter)
+    per_call = defaultdict(list)  # position -> command seconds of each timing miss
     for c in calls:
         counts[pos(c)][outcome(c)] += 1
-        # A hit ran nothing: show the seconds its own execution would have taken.
-        seconds[pos(c)][outcome(c)] += seg[(c.rollout, c.kind, c.seq)].cmd_s
+        if c.outcome == "timing":
+            per_call[pos(c)].append(seg[(c.rollout, c.kind, c.seq)].cmd_s)
 
     # Timing misses: how long until the copy already running becomes visible, vs. running it yourself.
     running = defaultdict(list)
@@ -750,7 +755,46 @@ def timing_free_data(run) -> dict:
         if fill:
             waits.append((c.kind, c.t_end - c.t_issue, max(min(fill) - c.t_issue, 0.0)))
     return {"label": f"{run['label']} (cache-{run['cache']} trace)", "positions": positions,
-            "counts": counts, "seconds": seconds, "waits": waits}
+            "counts": counts, "per_call": per_call, "waits": waits}
+
+
+def _fmt_s(v: float) -> str:
+    return f"{v:.0f} s" if v >= 10 else f"{v:.2g} s"
+
+
+def _tf_per_call(ax, d):
+    """Box plot of the command seconds of each timing miss, per position: what waiting for the running copy
+    would save. Box: 25th-75th percentile, line: median, whiskers: 1.5 IQR, dots: calls beyond them.
+    Log axis (milliseconds to minutes). Left out: calls whose own time is 0 in the trace (they replayed
+    earlier hits first, and their own share cannot be split off; 2 on TB medium cache-on). The label above
+    each box is its median, with n when there are under 5 timing misses."""
+    xs = list(range(len(d["positions"])))
+    vals = {p: [v for v in d["per_call"][p] if v > 0] for p in d["positions"]}
+    vals = {p: vs for p, vs in vals.items() if vs}
+    floor = min(v for vs in vals.values() for v in vs) / 2 if vals else 1e-3
+    keys = [p for p in d["positions"] if p in vals]
+    ax.boxplot([vals[p] for p in keys], positions=[d["positions"].index(p) for p in keys],
+               widths=0.55, patch_artist=True, whis=1.5,
+               boxprops={"facecolor": TIMING, "edgecolor": INK2, "linewidth": 1.2},
+               medianprops={"color": INK, "linewidth": 2.2},
+               whiskerprops={"color": INK2, "linewidth": 1.2}, capprops={"color": INK2, "linewidth": 1.2},
+               flierprops={"marker": "o", "markersize": 4, "markerfacecolor": TIMING, "markeredgecolor": "white",
+                           "markeredgewidth": 0.6, "alpha": 0.8})
+    ax.set_yscale("log")
+    lo, hi = floor / 1.5, max(max(vs) for vs in vals.values()) if vals else 1.0
+    ax.set_ylim(lo, hi * 8)  # headroom for the labels
+    trans = matplotlib.transforms.blended_transform_factory(ax.transData, ax.transAxes)
+    for p in keys:
+        n = len(vals[p])
+        label = _fmt_s(float(np.median(vals[p]))) + (f"\nn={n}" if n < 5 else "")  # 1-4 calls: not typical
+        ax.text(d["positions"].index(p), 0.97, label, transform=trans, ha="center", va="top", fontsize=12,
+                color=INK, linespacing=1.1)
+    ax.set_xticks(xs, [str(p) for p in d["positions"]])
+    ax.set_xlim(-0.6, len(xs) - 0.4)
+    ax.set_xlabel("tool call position  ·  reward test" if "test" in d["positions"] else "tool call position")
+    ax.set_ylabel("command seconds per timing miss")
+    ax.yaxis.grid(True, color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
 
 
 def _tf_stacked(ax, d, table, ylabel, fmt):
@@ -815,10 +859,10 @@ def fig_timing_free(runs, out, name, title=None, model=None):
                              gridspec_kw={"width_ratios": [1, 1, 0.9]})
     for row, d in zip(axes, data):
         _tf_stacked(row[0], d, d["counts"], "calls", lambda v: f"{v}")
-        _tf_stacked(row[1], d, d["seconds"], "command seconds", lambda v: f"{v:,.0f} s" if v >= 10 else f"{v:.2g} s")
+        _tf_per_call(row[1], d)
         _tf_scatter(row[2], d)
         row[0].set_title(f"{d['label']}\ncalls by position", fontsize=15)
-        row[1].set_title("command seconds by position", fontsize=15)
+        row[1].set_title("seconds per timing miss (label: median)", fontsize=15)
         row[2].set_title("each timing miss: wait, or run it?", fontsize=15)
     # Header in inches, so it sits the same way whatever the number of rows.
     top = 1 - 0.8 / height
@@ -830,10 +874,180 @@ def fig_timing_free(runs, out, name, title=None, model=None):
                loc="lower left", bbox_to_anchor=(0.0, top), ncol=5, fontsize=13)
     head = "Free container starts, default policy" + (f" ({model})" if model else "")
     fig.suptitle(f"{head}: {title or 'where timing misses are, and whether waiting beats running'} "
-                 "(numbers above bars: timing misses)",
+                 "(labels: left, number of timing misses; middle, median seconds of one)",
                  x=0.0, y=1 + 0.45 / height, ha="left", fontsize=17, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, top))
     save(fig, out, name)
+
+
+# ---------------------------------------------------------------- timing misses by position, all workloads
+# The first two columns of timing_free, cache-on runs only, all workloads in one panel each. Colors already
+# carry the class (hit / timing / cold) in the calls figure, so a workload is told by its slot in the group
+# (always SQL, easy, medium) and by a short name under its bar in its WL_COLORS color. The seconds figure
+# has only timing misses, so there the box itself takes the workload color, in the same slots.
+WL_SHORT = {"sql": "SQL", "tb-easy": "easy", "tb-medium": "med."}
+
+
+def _position_layout(runs):
+    """Positions with at least one timing miss in some run (later tool calls have none), and the ones dropped."""
+    data = [timing_free_data(r) for r in runs]
+    every = sorted({p for d in data for p in d["positions"] if p != "test"})
+    if any("test" in d["positions"] for d in data):
+        every.append("test")
+    positions = [p for p in every if any(d["counts"][p]["timing"] for d in data)]
+    dropped = [p for p in every if p not in positions]
+    width = 0.8 / len(runs)
+    offs = [(k - (len(runs) - 1) / 2) * width for k in range(len(runs))]
+    return data, positions, dropped, width, offs
+
+
+def _position_axes(ax, positions):
+    """Two rows under the axis: the workload names (see _workload_names), then the position."""
+    ax.set_xticks(range(len(positions)), [str(p) for p in positions])
+    ax.tick_params(axis="x", length=0, pad=19)
+    ax.set_xlim(-0.6, len(positions) - 0.4)
+    ax.set_xlabel("tool call position  ·  reward test" if "test" in positions else "tool call position")
+    ax.yaxis.grid(True, color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+
+
+def _workload_names(ax, runs, positions, offs, data):
+    """Short workload name under each bar, in the workload's color."""
+    trans = matplotlib.transforms.blended_transform_factory(ax.transData, ax.transAxes) + \
+        ScaledTranslation(0, -4 / 72, ax.figure.dpi_scale_trans)  # 4 pt under the axis
+    for k, (r, d) in enumerate(zip(runs, data)):
+        for i, p in enumerate(positions):
+            if p in d["positions"]:
+                ax.text(i + offs[k], 0, WL_SHORT.get(r["workload"], r["workload"]), transform=trans,
+                        ha="center", va="top", fontsize=9, color=WL_COLORS[k % len(WL_COLORS)],
+                        fontweight="bold")
+
+
+POS_W, POS_PLOT_H = 7.5, 4.6  # inches: one by_turn panel's proportions
+
+
+def _position_header(title, subtitle, handles):
+    """Wrapped title and subtitle, and where the subtitle, the legend and the plot start, in inches from the top."""
+    title = textwrap.fill(title, 52)
+    subtitle = "\n".join(textwrap.fill(par, 88) for par in subtitle.split("\n"))
+    sub_at = 0.08 + 0.27 * (title.count("\n") + 1) + 0.08
+    leg_at = sub_at + 0.19 * (subtitle.count("\n") + 1) + 0.1
+    return title, subtitle, sub_at, leg_at, leg_at + (0.33 if handles else 0)
+
+
+def _position_fig(title, subtitle, handles, below=None):
+    """A figure the size of one by_turn panel, plus a header (wrapped title, subtitle, legend) measured in
+    inches, so the plot keeps its size however many lines the header takes. ``below``: start the plot
+    this far from the top (at least the header's own height), so figures placed side by side match."""
+    title, subtitle, sub_at, leg_at, own = _position_header(title, subtitle, handles)
+    below = max(own, below or 0)
+    bottom_in, left_in, right_in = 0.95, 1.0, 0.15  # x tick rows and label; y tick labels and label
+    height = POS_PLOT_H + below + 0.15 + bottom_in
+    fig, ax = plt.subplots(figsize=(POS_W, height))
+    fig.subplots_adjust(left=left_in / POS_W, right=1 - right_in / POS_W, bottom=bottom_in / height,
+                        top=1 - (below + 0.15) / height)
+    y = lambda inches: 1 - inches / height  # noqa: E731
+    fig.suptitle(title, x=0.0, y=y(0.08), ha="left", va="top", fontsize=15, fontweight="bold", linespacing=1.15)
+    fig.text(0.0, y(sub_at), subtitle, ha="left", va="top", fontsize=10.5, color=INK2, linespacing=1.25)
+    if handles:
+        fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.0, y(leg_at)), ncol=len(handles),
+                   fontsize=11, frameon=False, handlelength=1.1, columnspacing=1.0, borderaxespad=0)
+    return fig, ax
+
+
+def fig_position_free(runs, out, model=None):
+    on = [r for r in runs if r["cache"] == "on"]
+    data, positions, dropped, width, offs = _position_layout(on)
+    head = ("Free container starts, default policy, cache on" + (f" ({model})" if model else "") + ". Under the axis: "
+            + ", ".join(f"{WL_SHORT.get(r['workload'])} = {WORKLOADS.get(r['workload'], r['workload'])}" for r in on))
+    head += "."
+
+    def span(ps):
+        return f"{ps[0]}–{ps[-1]}" if len(ps) > 1 else f"{ps[0]}"
+    base = head
+    if dropped:
+        head += f"\nTool calls {span(dropped)} have no timing miss in any run and are not shown."
+
+    # Both headers first: the two figures sit side by side, so the taller header sets both plots' top.
+    total = Counter()
+    for d in data:
+        for p in positions:
+            total[p] += d["counts"][p]["timing"] if p in d["positions"] else 0
+    n = sum(total.values())
+    at = [f"{total[1] / n:.0%} at the first call"] + ([f"{total['test'] / n:.0%} at the reward test"]
+                                                        if "test" in total else [])
+    calls_head = (f"Of {n} timing misses, " + " and ".join(at), head + "\nNumber of timing misses above each bar.",
+                  [Patch(color=c, label=l) for _, l, c in TF_OUTCOMES])
+    # Seconds: only positions where some run has 5+ timing misses (a box of 1-2 calls says little).
+    sec_positions = [p for p in positions if max(d["counts"][p]["timing"] if p in d["positions"] else 0
+                                                 for d in data) >= 5]
+    few = [p for p in positions if p not in sec_positions]
+    hidden = sorted([p for p in few + dropped if p != "test"])
+    hidden_note = (f"\nTool calls {span(hidden)} are not shown: {sum(total[p] for p in few)} timing misses in all"
+                   if hidden else "")
+    sec_head = ("A first-call timing miss takes milliseconds on SQL and 1-2 s on Terminal-Bench; "
+                "a reward-test timing miss, 15-16 s",
+                base + hidden_note + ".\nBox: 25th-75th percentile, whiskers: 1.5 IQR; medians (s) along the top. "
+                "Left out: calls with no own time in the trace (they replayed earlier hits first).", None)
+    below = max(_position_header(*calls_head)[-1], _position_header(*sec_head)[-1])
+
+    # Calls by position, stacked by class.
+    fig, ax = _position_fig(*calls_head, below=below)
+    for k, d in enumerate(data):
+        for i, p in enumerate(positions):
+            if p not in d["positions"]:
+                continue
+            bottom = 0
+            for key, _, color in TF_OUTCOMES:
+                v = d["counts"][p][key]
+                ax.bar(i + offs[k], v, width=width, bottom=bottom, color=color, edgecolor="white", linewidth=1.5)
+                bottom += v
+            t = d["counts"][p]["timing"]
+            if t:
+                ax.text(i + offs[k], bottom, f"{t}", ha="center", va="bottom", fontsize=10, color=INK)
+    _position_axes(ax, positions)
+    _workload_names(ax, on, positions, offs, data)
+    ax.set_ylabel("calls")
+    ax.set_ylim(0, ax.get_ylim()[1] * 1.05)
+    save(fig, out, "by_position_free_calls")
+
+    # Seconds per timing miss, one box per workload and position.
+    fig, ax = _position_fig(*sec_head, below=below)
+    positions = sec_positions
+    trans = matplotlib.transforms.blended_transform_factory(ax.transData, ax.transAxes)
+    lo = hi = None
+    for k, (r, d) in enumerate(zip(on, data)):
+        color = WL_COLORS[k % len(WL_COLORS)]
+        # Left out: calls whose own time is 0 in the trace (they replayed earlier hits first).
+        vals = {p: [v for v in d["per_call"][p] if v > 0] for p in positions if p in d["positions"]}
+        for p in positions:  # timing misses whose own time is unknown, all of them at this slot
+            if d["per_call"].get(p) and not vals.get(p):
+                ax.text(positions.index(p) + offs[k], 0.975, f"n/a\nn={len(d['per_call'][p])}",
+                        transform=trans, ha="center", va="top", fontsize=9, color=INK2, linespacing=1.05)
+        keys = [p for p in positions if vals.get(p)]
+        if not keys:
+            continue
+        xs = [positions.index(p) + offs[k] for p in keys]
+        ax.boxplot([vals[p] for p in keys], positions=xs, widths=width * 0.8, patch_artist=True, whis=1.5,
+                   boxprops={"facecolor": color, "edgecolor": INK2, "linewidth": 1.0},
+                   medianprops={"color": INK, "linewidth": 2.0},
+                   whiskerprops={"color": INK2, "linewidth": 1.0}, capprops={"color": INK2, "linewidth": 1.0},
+                   flierprops={"marker": "o", "markersize": 3.5, "markerfacecolor": color,
+                               "markeredgecolor": "white", "markeredgewidth": 0.5})
+        for x, p in zip(xs, keys):  # medians in a row along the top, clear of the dots
+            v = vals[p]
+            label = _fmt_s(float(np.median(v)))[:-2] + (f"\nn={len(v)}" if len(v) < 5 else "")  # unit in the title
+            ax.text(x, 0.975, label, transform=trans, ha="center", va="top", fontsize=9, color=INK,
+                    linespacing=1.05)
+            lo = min(v) if lo is None else min(lo, min(v))
+            hi = max(v) if hi is None else max(hi, max(v))
+    ax.set_yscale("log")
+    if lo:
+        ax.set_ylim(lo / 2, hi * 12)  # headroom for the row of medians
+    _position_axes(ax, positions)
+    _workload_names(ax, on, positions, offs, data)
+    ax.set_ylabel("command seconds per timing miss")
+    save(fig, out, "by_position_free_seconds")
 
 
 # ---------------------------------------------------------------- concept
@@ -919,6 +1133,7 @@ def main():
             wl_order = list(dict.fromkeys(r["workload"] for r in fam_runs))  # easy before medium
             fam_runs = sorted(fam_runs, key=lambda r: (wl_order.index(r["workload"]), r["cache"] != "off"))
             fig_timing_free(fam_runs, out, f"timing_free_{fam}", titles.get(f"timing_free_{fam}"), MODELS.get(name))
+        fig_position_free(runs, out, MODELS.get(name))
         if name == "full-1.5b":
             # Legacy n16: before and after the TCP_NODELAY fix, on the same task.
             n16 = by_workload(load_dataset("n16"))["sql"]

@@ -1,46 +1,46 @@
 {
   "rollouts": 640,
-  "gen_turns": 1910,
+  "gen_turns": 1971,
   "sql": {
-    "tool_calls": 1231,
+    "tool_calls": 1296,
     "classes": {
-      "cold": 1074,
-      "would_hit": 151,
-      "timing": 6
+      "cold": 1126,
+      "timing": 23,
+      "would_hit": 147
     },
-    "hit_rate": 0.12266450040617384,
-    "timing_miss_rate": 0.00487408610885459,
-    "upper_bound_hit_rate": 0.12753858651502845,
-    "tool_seconds_total": 10.121702194213867,
+    "hit_rate": 0.11342592592592593,
+    "timing_miss_rate": 0.017746913580246913,
+    "upper_bound_hit_rate": 0.13117283950617284,
+    "tool_seconds_total": 11.968838930130005,
     "tool_seconds_by_class": {
-      "cold": 9.862546920776367,
-      "would_hit": 0.2431628704071045,
-      "timing": 0.015992403030395508
+      "cold": 8.44920802116394,
+      "timing": 3.261850595474243,
+      "would_hit": 0.2577803134918213
     },
     "by_call_position": {
       "1": {
-        "cold": 553,
-        "would_hit": 62,
-        "timing": 6
+        "cold": 513,
+        "timing": 23,
+        "would_hit": 74
       },
       "2": {
-        "cold": 287,
+        "cold": 349,
         "would_hit": 45
       },
       "3": {
-        "cold": 144,
-        "would_hit": 20
-      },
-      "4": {
-        "cold": 65,
+        "cold": 170,
         "would_hit": 14
       },
+      "4": {
+        "cold": 63,
+        "would_hit": 9
+      },
       "5": {
-        "would_hit": 10,
-        "cold": 25
+        "cold": 31,
+        "would_hit": 5
       }
     }
   },
-  "mean_reward": 0.2953125,
-  "gen_seconds_total": 3706.885269880295
+  "mean_reward": 0.24375,
+  "gen_seconds_total": 4062.73534989357
 }
