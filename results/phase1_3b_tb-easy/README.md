@@ -97,7 +97,7 @@ From all 3,552 tests and 6,747 commands in these runs (`exec_output` events in t
   - The setup is apt-get update, apt-get install curl, and the uv installer.
   - Measured in one image: apt about 6 s, uv installer about 4 s, venv + pytest about 1 s.
 
-Phase 2 is running now (all on top of P7). Results will go in `results/phase2_3b_tb-easy/`.
+Phase 2 (all on top of P7) is done: see `../phase2_3b_tb-easy/README.md`.
 
 | run | adds |
 |---|---|

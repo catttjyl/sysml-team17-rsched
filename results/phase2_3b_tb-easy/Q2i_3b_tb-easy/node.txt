@@ -1,0 +1,7 @@
+node: nid200269
+               total        used        free      shared  buff/cache   available
+Mem:             503          23         486           1           2         479
+Swap:              0           0           0
+Filesystem      Size  Used Avail Use% Mounted on
+tmpfs           353G   33M  353G   1% /tmp
+RSCHED_CMD_TIMEOUT=180 RSCHED_START_SLOTS=4 RSCHED_PRESTART=1 RSCHED_TRACE_TESTS=1 RSCHED_IDLE_TIMEOUT_CMD=0 RSCHED_IDLE_TIMEOUT_TEST=0 RSCHED_PRESTAGED_UV=/pscratch/sd/y/yz3387/rsched/data/tools/uv-0.7.13
