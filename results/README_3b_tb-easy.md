@@ -11,6 +11,7 @@ Every run uses the same setup:
 The runs differ only in the scheduling policy and in which system changes are switched on.
 
 Details per phase:
+- [`replay_3b_tb-easy.md`](replay_3b_tb-easy.md): every policy replayed on the same 10 recorded runs, which removes run-to-run noise
 - [`phase1_3b_tb-easy/README.md`](phase1_3b_tb-easy/README.md): runs P1–P7
 - [`phase2_3b_tb-easy/README.md`](phase2_3b_tb-easy/README.md): runs Q1–Q3
 
@@ -104,7 +105,21 @@ locally on CPU, `scripts/simulate_system.py`). The real runs match it:
 | Scout (P3) | 8.6% | 9.9% | 11.9% | 15.8% |
 | Hold + 4 parallel starts (P5) | 11.6% | 11.6% | | 24.4% |
 
-## 6. Takeaways
+## 6. Trace replay: the fair policy comparison
+
+Each recorded run was replayed in the simulator under every policy and system
+setting, so within a trace only the policy changes. Full tables are in
+[`replay_3b_tb-easy.md`](replay_3b_tb-easy.md). Means over the 10 traces, with
+4 parallel starts + warm pool:
+
+| policy | tool hit rate | test hit rate | Hold's gain over Baseline |
+|---|---|---|---|
+| Baseline | 7.7% | 13.8% | |
+| Scout | 9.6% | 15.2% | |
+| **Hold** | **11.4%** | **27.3%** | **+3.7 pts tool, +13.5 pts test; higher on 10/10 traces** |
+| reuse bound (most any scheduler could get) | 12.2% | | Hold captures about 94% of it |
+
+## 7. Takeaways
 
 1. **Hold is our policy.**
    - It roughly doubles test reuse and raises tool-call reuse by 1.6x over Baseline, with the same reward.
