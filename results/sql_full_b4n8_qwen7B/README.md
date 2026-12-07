@@ -43,13 +43,6 @@ Hit rate is hits over tool calls. Upper bound adds the timing misses: the hit ra
 
 SQL has no containers, so free container starts change nothing about the runs themselves. The "Free container starts" rows come from replaying each run in the simulator (`sandbox="free"`, default policy), the same as for Terminal-Bench, so the two workloads are counted the same way. They differ a little from the recorded classes because the simulator decides each call's class again. SQL has no reward test call: the reward is not a cached call.
 
-The free-container classes, by call position, are the bars in `figures/timing_free.png`:
-
-```bash
-S=results/sql_full_b4n8_qwen7B
-python scripts/plot_timing_free.py $S/sql_cache-off $S/sql_cache-on --title "almost all timing misses are at the first call, and they are cheap"
-```
-
 ## Notes
 
 - **Scheduling can still save almost nothing on SQL.** Tool time is 10-76 s against 3,000-3,700 s of generation, at most 2.5%. All timing misses together are 6.4 s with cache on and 0.02 s with cache off. This fits H2.

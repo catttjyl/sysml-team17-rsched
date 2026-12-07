@@ -20,35 +20,39 @@ The same runs as [`tbench_full_b4n8`](../tbench_full_b4n8/README.md), with Qwen2
 
 ## Results
 
-|                                       | Easy, cache on   | Easy, cache off  | Medium, cache on | Medium, cache off |
-| ------------------------------------- | ---------------- | ---------------- | ---------------- | ----------------- |
-| Tasks seen                            | 48               | 48               | 80               | 80                |
-| Rollouts with no tool call            | 116              | 113              | 152              | 162               |
-| Tool calls                            | 1,455            | 1,452            | 1,288            | 1,239             |
-| **Free container starts**             |                  |                  |                  |                   |
-| Tool calls: cold / timing / hit       | 1,267 / 73 / 115 | 1,264 / 67 / 121 | 1,178 / 48 / 62  | 1,145 / 41 / 53   |
-| Hit rate                              | 7.9%             | 8.3%             | 4.8%             | 4.3%              |
-| Upper bound                           | 12.9%            | 12.9%            | 8.5%             | 7.6%              |
-| Hits + timing misses on first call    | 139 of 188       | 146 of 188       | 97 of 110        | 83 of 94          |
-| Reward tests: cold / timing / hit     | 510 / 64 / 66    | 521 / 65 / 54    | 508 / 118 / 11   | 508 / 125 / 7     |
-| Timing-miss seconds, tool / test      | 251 / 1,415      | 55 / 1,248       | 440 / 3,618      | 94 / 3,658        |
-| Timing misses where waiting is faster | 105 of 137       | 125 of 132       | 123 of 166       | 147 of 166        |
-| **As recorded**                       |                  |                  |                  |                   |
-| Tool calls: cold / timing / hit       | 1,267 / 80 / 108 | 1,264 / 73 / 115 | 1,178 / 97 / 13  | 1,145 / 80 / 14   |
-| Median cold call (s)                  | 1.13             | 0.55             | 1.19             | 1.24              |
-| Tool time (s)                         | 5,312            | 2,590            | 10,299           | 5,490             |
-| Reward test time (s)                  | 14,599           | 9,742            | 16,914           | 17,373            |
-| Sandbox start (s)                     | 14,331           | 8,272            | 20,684           | 13,404            |
-| Timed-out calls                       | 0                | 1                | 3                | 1                 |
-| Generation time (s)                   | 5,614            | 5,663            | 8,126            | 7,165             |
-| Mean step time (s)                    | 171              | 143              | 304              | 262               |
-| Mean reward                           | 0.041            | 0.038            | 0.003            | 0.002             |
+|                                        | Easy, cache on   | Easy, cache off  | Medium, cache on | Medium, cache off |
+| -------------------------------------- | ---------------- | ---------------- | ---------------- | ----------------- |
+| Tasks seen                             | 48               | 48               | 80               | 80                |
+| Rollouts with no tool call             | 116              | 113              | 152              | 162               |
+| Tool calls                             | 1,455            | 1,452            | 1,288            | 1,239             |
+| **Free container starts**              |                  |                  |                  |                   |
+| Tool calls: cold / timing / hit        | 1,267 / 73 / 115 | 1,264 / 67 / 121 | 1,178 / 48 / 62  | 1,145 / 41 / 53   |
+| Hit rate                               | 7.9%             | 8.3%             | 4.8%             | 4.3%              |
+| Upper bound                            | 12.9%            | 12.9%            | 8.5%             | 7.6%              |
+| Hits + timing misses on first call     | 139 of 188       | 146 of 188       | 97 of 110        | 83 of 94          |
+| Reward tests: cold / timing / hit      | 510 / 64 / 66    | 521 / 65 / 54    | 508 / 118 / 11   | 508 / 125 / 7     |
+| Timing-miss seconds, tool / test       | 251 / 1,415      | 55 / 1,248       | 440 / 3,618      | 94 / 3,658        |
+| Timing misses where waiting is faster  | 105 of 137       | 125 of 132       | 123 of 166       | 147 of 166        |
+| **As recorded**                        |                  |                  |                  |                   |
+| Tool calls: cold / timing / hit        | 1,267 / 80 / 108 | 1,264 / 73 / 115 | 1,178 / 97 / 13  | 1,145 / 80 / 14   |
+| Median cold call (s)                   | 1.13             | 0.55             | 1.19             | 1.24              |
+| Tool time (s)                          | 5,312            | 2,590            | 10,299           | 5,490             |
+| Reward test time (s)                   | 14,599           | 9,742            | 16,914           | 17,373            |
+| Sandbox start (s)                      | 17,939           | 10,658           | 27,158           | 18,239            |
+| - before a tool call (logged)          | 14,331           | 8,272            | 20,684           | 13,404            |
+| - before a reward test (reconstructed) | 3,608 (85 tests) | 2,386 (113)      | 6,474 (151)      | 4,835 (162)       |
+| Timed-out calls                        | 0                | 1                | 3                | 1                 |
+| Generation time (s)                    | 5,614            | 5,663            | 8,126            | 7,165             |
+| Mean step time (s)                     | 171              | 143              | 304              | 262               |
+| Mean reward                            | 0.041            | 0.038            | 0.003            | 0.002             |
 
 With cache off, "hit" means "would have hit": the same key had already finished.
 
 Hit rate is hits over tool calls. Upper bound adds the timing misses: the hit rate a scheduler could reach by waiting on every one of them. "Waiting is faster" means the identical call already running would finish before this rollout could run the call itself.
 
-Tool time, reward test time and median cold call count command execution only: `t_end - t_start - sandbox_start_s`, as in the 1.5B README. Sandbox start is shown in its own row. Reward test time counts only tests that ran, not cache hits.
+Tool time, reward test time and median cold call count command execution only: `t_end - t_start - sandbox_start_s`.
+
+A reward test starts a container when its rollout has none: the rollout executed no tool call (none, or all were hits). The `score` event does not log that start, so it is reconstructed the way the simulator does it (`rsched/sim/trace.py`).
 
 ## How the classes are counted
 
@@ -56,11 +60,10 @@ The recorded classes depend on container starts. Starts go one at a time on a no
 
 To leave container starts out for every rollout alike, each run is replayed with the simulator (`rsched/sim`) under `sandbox="free"`, where every start costs nothing, and the default policy, where no rollout waits for another. The simulator then decides each call's class again. Uncacheable calls (timeouts, errors) count as cold. The "Free container starts" rows come from this replay; the "As recorded" rows come from the trace.
 
-The free-container classes, by call position, are the bars in `figures/timing_free.png`:
+The free-container classes, by call position, are the bars in [`final_figures/full/timing_free_tb.png`](../final_figures/full/timing_free_tb.png), drawn with the other final figures:
 
 ```bash
-R=results/tbench_full_b4n8_qwen7B
-python scripts/plot_timing_free.py $R/tb-easy_cache-off $R/tb-easy_cache-on $R/tb-medium_cache-off $R/tb-medium_cache-on
+python scripts/plot.py full --out results/final_figures
 ```
 
 Medium with cache on has 2 more tool calls in its timeline than in `tool_calls.csv`: they have no call position and are left out here.

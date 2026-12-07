@@ -1,22 +1,28 @@
 """Figures for the reuse-sched runs.
 
     python scripts/plot.py toy              # results/toy_n4
-    python scripts/plot.py full             # results/*full*b4n8*, plus the legacy n16 figures
+    python scripts/plot.py full             # results/{sql,tbench}_full_b4n8_qwen7B (Qwen2.5-7B, the main runs)
+    python scripts/plot.py full-1.5b        # results/{sql,tbench}_full_b4n8 (Qwen2.5-1.5B), plus the legacy n16 figures
     python scripts/plot.py concept          # timing-miss concept sketch (no data)
     python scripts/plot.py toy full concept # several at once
+    python scripts/plot.py full concept --out results/final_figures   # the final figures
 
 Figures go to <--out>/<name>/ as PNG (300 dpi). Font sizes are large enough for a poster panel.
 
-Data figures (toy, full):
+Data figures (toy, full, full-1.5b):
   time_breakdown     LLM generation vs tool time, one bar per rollout, one panel per workload
   tool_latency       time per cold tool call, every run
-  miss_classes       hit / timing miss / cold miss share, every run
-  by_turn            tool calls and timing misses by turn, cache-on runs
+  miss_classes       hit / timing miss / cold miss share, every run, as recorded
+  miss_classes_free  the same, with classes decided again with free container starts (see free_classes)
+  by_turn            tool calls and timing misses by turn, cache-on runs, as recorded
+  by_turn_free       the same, with free container starts
   rollout_timelines  one GRPO group's timeline per workload, cache-on runs
   time_budget        mean seconds per rollout by segment (generation, sandbox, tool, test), cache-on runs
   siblings_<workload>  one GRPO group's timeline, the group with the most timing misses, cache-on runs
+  timing_free_<family> free container starts, default policy, one row per run (tb: easy and medium together):
+                     calls and command seconds by position split by class, and wait vs. run for each timing miss
 
-Legacy n16 figures (full only; SkyRL-SQL, 8 prompts × 16 rollouts, before and after the TCP_NODELAY fix):
+Legacy n16 figures (full-1.5b only; SkyRL-SQL, 8 prompts × 16 rollouts, before and after the TCP_NODELAY fix):
   n16_tcp_nodelay_fix          median cold call and timing misses, before vs after the fix vs cache off
   n16_siblings_sql_before_fix  one GRPO group's timeline before the fix
   n16_siblings_sql_after_fix   the same task after the fix
@@ -30,6 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -40,23 +47,29 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from matplotlib.colors import to_rgb  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 from matplotlib.ticker import LogLocator, LogFormatterMathtext, NullFormatter  # noqa: E402
 from matplotlib.transforms import ScaledTranslation  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent / "results"
+sys.path.insert(0, str(ROOT.parent))  # rsched, for the free-container classes
 
 # Glob patterns (relative to results/) whose subfolders are the runs of a dataset.
 DATASETS = {
     "toy": ["toy_n4"],
-    "full": ["*full*b4n8*"],
+    "full": ["sql_full_b4n8_qwen7B", "tbench_full_b4n8_qwen7B"],  # Qwen2.5-7B: the main runs
+    "full-1.5b": ["sql_full_b4n8", "tbench_full_b4n8"],  # Qwen2.5-1.5B: the midpoint runs
 }
-# Legacy datasets: drawn only as the n16_* figures in the full folder, not a command-line target.
+# Legacy datasets: drawn only as the n16_* figures in the full-1.5b folder, not a command-line target.
 LEGACY_DATASETS = {
     # SkyRL-SQL, 20 steps × 8 prompts × 16 rollouts: the only runs from before the TVCache TCP_NODELAY fix
     # (sql_cache-on), plus the same run after the fix (sql_cache-on-nodelay) and with the cache off.
     "n16": ["sql_full_n16"],
 }
+
+# The policy model of each dataset, for figure titles that name it.
+MODELS = {"full": "Qwen2.5-7B", "full-1.5b": "Qwen2.5-1.5B"}
 
 # How a run's cache setting is written on charts; anything not listed is written as "cache <setting>".
 CACHES = {"on-nodelay": "cache on, after the TCP_NODELAY fix"}
@@ -65,6 +78,10 @@ CACHES = {"on-nodelay": "cache on, after the TCP_NODELAY fix"}
 # any figure not listed here gets its neutral title.
 TAKEAWAYS = {
     "full": {
+        "timing_free_tb": "timing misses sit at the first call and the reward test",
+        "timing_free_sql": "almost all timing misses are at the first call, and they are cheap",
+    },
+    "full-1.5b": {
         "miss_classes": "Most tool calls miss cold; Timing misses are rare on SQL, "
                         "but as common as hits on Terminal-Bench",
         "rollout_timelines": "One GRPO group per workload: generation dominates SQL; "
@@ -164,6 +181,35 @@ def load_dataset(name: str) -> list[dict]:
     if not runs:
         raise SystemExit(f"no runs found for {name}: {patterns}")
     return runs
+
+
+def free_classes(run) -> dict:
+    """The run with each tool call's class decided again with free container starts.
+
+    The recorded classes depend on container starts: starts queue one at a time on the node's start
+    lock, which decides which identical calls overlap. Here the run is replayed with the simulator
+    (rsched/sim) under sandbox="free" (every start costs nothing) and the default policy (nobody
+    waits), and the simulator decides each call's class. Uncacheable calls (timeouts, errors) count
+    as cold, as in the recorded classes. Calls the trace logs at position 0 have no row in
+    tool_calls.csv and are left out, as in the recorded figures.
+    """
+    from rsched.sim import Policy, load_run as sim_load_run, simulate
+
+    sim = simulate(sim_load_run(str(run["dir"])), Policy(), sandbox="free")
+    cls = {(c.rollout, c.seq): ("hit" if c.outcome in ("hit", "held_hit")
+                                else "timing" if c.outcome == "timing" else "cold")
+           for c in sim.calls if c.kind == "tool"}
+    df = run["df"].copy()
+    keys = list(zip(df["rollout"], df["seq"]))
+    missing = [k for k in keys if k not in cls]
+    if missing:
+        raise ValueError(f"{run['dir']}: {len(missing)} tool calls not in the simulated replay, e.g. {missing[0]}")
+    df["cls"] = [cls[k] for k in keys]
+    return {**run, "df": df}
+
+
+FREE_NOTE = ("Classes decided again by the simulator with free container starts (default policy, nobody waits): "
+             "queueing for the node's start lock no longer decides which identical calls overlap.")
 
 
 def with_cache(run) -> str:
@@ -308,7 +354,7 @@ def fig_latency(runs, out):
 
 
 # ---------------------------------------------------------------- miss classes
-def fig_miss_classes(runs, out, title=None):
+def fig_miss_classes(runs, out, title=None, name="miss_classes", note=None):
     # Cache ON and OFF, one row each, so rows are labeled with the cache setting.
     order = ["hit", "timing", "cold"]
     colors = {"hit": HIT, "timing": TIMING, "cold": COLD}
@@ -333,11 +379,13 @@ def fig_miss_classes(runs, out, title=None):
     fig.legend([Patch(color=colors[c]) for c in order],
                ["Hit (cache off: would have hit)", "Timing miss", "Cold miss"],
                ncol=3, loc="upper left", bbox_to_anchor=(0.01, 0.0))
-    save(fig, out, "miss_classes")
+    if note:
+        fig.text(0.01, -0.07, note, fontsize=11, color=INK2, va="top", wrap=True)
+    save(fig, out, name)
 
 
 # ---------------------------------------------------------------- by turn
-def fig_by_turn(runs, out):
+def fig_by_turn(runs, out, name="by_turn", note=None):
     # Cache ON only: timing misses are real only when the cache is on.
     on =[r for r in runs if r["cache"] == "on"]
     max_turn = int(max(r["df"]["turn"].max() for r in on))
@@ -354,13 +402,12 @@ def fig_by_turn(runs, out):
         total_early += tim[tim.index == 1].sum()
         x = turns + (k - (len(on) - 1) / 2) * width
         color = WL_COLORS[k % len(WL_COLORS)]
-        name = WORKLOADS.get(r["workload"], r["workload"])
-        axes[0].bar(x, all_n, width=width, color=grayer(color, 0.35), edgecolor="white", linewidth=2, label=name)
+        wl_label = WORKLOADS.get(r["workload"], r["workload"])
+        axes[0].bar(x, all_n, width=width, color=grayer(color, 0.35), edgecolor="white", linewidth=2, label=wl_label)
         axes[1].bar(x, tim / n * 100, width=width, color=grayer(color, 0.35), edgecolor="white", linewidth=2)
         for xi, c in zip(x, tim):
-            if c:
-                axes[1].text(xi, c / n * 100, f"{c / n:.1%}\n({c})", ha="center", va="bottom",
-                             fontsize=10.5, color=INK)
+            if c:  # the count only: the y axis gives the share, and two lines collide with 3+ bars per turn
+                axes[1].text(xi, c / n * 100, f"{c}", ha="center", va="bottom", fontsize=11, color=INK)
     for ax, title in [(axes[0], "All tool calls"), (axes[1], "Timing misses")]:
         ax.set_xticks(turns, [str(t) for t in turns])
         ax.set_xlabel("Turn of the tool call in its rollout")
@@ -368,14 +415,16 @@ def fig_by_turn(runs, out):
         ax.grid(axis="y", color=GRID)
         ax.set_axisbelow(True)
     axes[0].set_ylabel("Tool calls")
-    axes[1].set_ylabel("Timing misses, % of the run's tool calls")
+    axes[1].set_ylabel("Timing misses, % of the run's tool calls\n(count above each bar)")
     top = axes[1].get_ylim()[1]
     axes[1].set_ylim(0, top * 1.25)
     axes[0].legend(loc="upper right")
     early = total_early / total_tim if total_tim else 0
     fig.suptitle(f"{early:.0%} of timing misses are on turn 1 (a prompt's siblings start together)", x=0.01, ha="left", fontsize=16, fontweight="bold")
     fig.tight_layout()
-    save(fig, out, "by_turn")
+    if note:
+        fig.text(0.01, -0.02, note, fontsize=11, color=INK2, va="top")
+    save(fig, out, name)
 
 
 # ---------------------------------------------------------------- TCP_NODELAY fix
@@ -495,8 +544,39 @@ def tool_parts(e):
     return sb, command_seconds(e["t_end"] - e["t_start"], sb), bool(e.get("uncacheable"))
 
 
-def group_segments(ev):
-    """Rollouts, their segments [(kind, start since t0, seconds)] and rewards, for a list of events."""
+def test_starts(run) -> dict:
+    """Sandbox start inside each reward test, by rollout: the seconds to split off the test's duration.
+
+    A reward test starts a container when its rollout has no live one (it executed no tool call, or its
+    last execution raised and closed the sandbox). The score event does not log that start, so it is
+    the start reconstructed by the simulator's trace loader (rsched/sim/trace.py: the start lock
+    replayed in request order, capped to leave the test its 10th-percentile time). The same seconds
+    are left out of reward test time in the run READMEs. Empty for workloads without a cached test (SQL).
+    """
+    from rsched.sim import load_run as sim_load_run
+
+    out = {}
+    for st in sim_load_run(str(run["dir"])).steps:
+        for ro in st.rollouts:
+            execd = [s for s in ro.segs if s.kind == "tool" and not s.trace_hit]
+            test_ran = any(s.kind == "score" and s.key and not s.trace_hit for s in ro.segs)
+            if test_ran and not (execd and not execd[-1].error):
+                out[ro.id] = ro.sandbox_s
+    return out
+
+
+def run_test_starts(run) -> dict:
+    """test_starts(run) for runs with podman sandbox starts; {} otherwise (SQL, the toy folder sandboxes)."""
+    if "_test_starts" not in run:
+        has_starts = any(e.get("sandbox_start_s") for e in run["events"] if e["ev"] == "tool")
+        run["_test_starts"] = test_starts(run) if has_starts else {}
+    return run["_test_starts"]
+
+
+def group_segments(ev, test_start=None):
+    """Rollouts, their segments [(kind, start since t0, seconds)] and rewards, for a list of events.
+    test_start: rollout -> sandbox start inside its reward test (see test_starts), drawn as sandbox."""
+    test_start = test_start or {}
     t0 = min(e["t"] for e in ev if e["ev"] == "rollout_start")
     rolls = sorted({e["rollout"] for e in ev if e["ev"] == "rollout_start"})
     seg = defaultdict(list)
@@ -510,7 +590,11 @@ def group_segments(ev):
                 seg[e["rollout"]].append(("sandbox", x, sb))
             seg[e["rollout"]].append(("timeout" if to else "tool", x + sb, cmd))
         elif e["ev"] == "score":
-            seg[e["rollout"]].append(("test", e["t_start"] - t0, e["t_end"] - e["t_start"]))
+            x, dur = e["t_start"] - t0, e["t_end"] - e["t_start"]
+            sb = min(test_start.get(e["rollout"], 0.0), dur)
+            if sb:
+                seg[e["rollout"]].append(("sandbox", x, sb))
+            seg[e["rollout"]].append(("test", x + sb, dur - sb))
     reward = {e["rollout"]: e.get("reward") for e in ev if e["ev"] == "rollout_end"}
     return rolls, seg, reward
 
@@ -543,7 +627,7 @@ def fig_timelines(runs, out, title=None):
     for ax, run in zip(axes[:, 0], on):
         ev = run["events"]
         uid = pick_group(ev)
-        rolls, seg, reward = group_segments([e for e in ev if e.get("uid") == uid])
+        rolls, seg, reward = group_segments([e for e in ev if e.get("uid") == uid], run_test_starts(run))
         drawn |= {kind for r in rolls for kind, _, _ in seg[r]}
         for i, r in enumerate(rolls):
             for kind, x, w in seg[r]:
@@ -574,7 +658,7 @@ def fig_budget(runs, out, title=None):
     # Cache ON, every rollout of the run.
     data = []
     for run in [r for r in runs if r["cache"] == "on"]:
-        rolls, seg, _ = group_segments(run["events"])
+        rolls, seg, _ = group_segments(run["events"], run_test_starts(run))
         n = len(rolls)
         tot = {k: sum(w for r in rolls for kk, _, w in seg[r] if kk == k) / n for k in SEG_COLORS}
         data.append((run, tot, n))
@@ -607,9 +691,149 @@ def fig_budget(runs, out, title=None):
     ax.legend(handles, labels, ncol=len(labels), loc="upper left", bbox_to_anchor=(0, 0),
               bbox_transform=below(0.7), fontsize=11, borderaxespad=0)
     if any(e.get("sandbox_start_s") for run, *_ in data for e in run["events"]):
-        ax.text(0, 0, "The reward test also starts a sandbox when the rollout made no tool call.",
+        ax.text(0, 0, "Sandbox start includes the starts before a reward test in rollouts that executed no tool call "
+                      "(not logged; reconstructed as in rsched/sim/trace.py).",
                 transform=below(1.05), va="top", fontsize=10.5, color=INK2)
     save(fig, out, "time_budget")
+
+
+# ---------------------------------------------------------------- timing misses with free container starts
+# Each run replayed with the simulator under the default policy (nobody waits) and sandbox="free" (every
+# container start costs nothing), as in free_classes. The trace's own classes are not used. One row per run:
+#   calls by position       tool calls by position in the rollout (1 = first call) and the reward test,
+#                           split into hit / timing / cold (uncacheable calls count as cold)
+#   command seconds         the same split in execution seconds; a hit shows the seconds it saved,
+#                           a timing miss the seconds a wait could save
+#   wait, or run it?        one dot per timing miss: x = running it itself (command, plus replaying earlier
+#                           hits), y = waiting for the copy already running to become visible; below the
+#                           diagonal, waiting is faster. Log axes; waits under 0.05 s (or under half the
+#                           fastest call, if lower) are drawn at that floor.
+TF_OUTCOMES = [("hit", "hit", HIT), ("timing", "timing miss", TIMING), ("cold", "cold miss", COLD)]
+TF_WAIT_FLOOR = 0.05
+
+
+def timing_free_data(run) -> dict:
+    from rsched.sim import Policy, load_run as sim_load_run, simulate
+
+    sim_run = sim_load_run(str(run["dir"]))
+    seg = {(ro.id, s.kind, s.seq): s for st in sim_run.steps for ro in st.rollouts for s in ro.segs
+           if s.kind in ("tool", "score")}
+    calls = [c for c in simulate(sim_run, Policy(), sandbox="free").calls
+             if c.kind == "score" or (c.kind == "tool" and c.seq >= 1)]
+    positions = sorted({c.seq for c in calls if c.kind == "tool"})
+    if any(c.kind == "score" for c in calls):  # SQL has no reward test
+        positions.append("test")
+
+    def pos(c):
+        return "test" if c.kind == "score" else c.seq
+
+    def outcome(c):
+        return c.outcome if c.outcome in ("hit", "timing") else "cold"
+
+    counts, seconds = defaultdict(Counter), defaultdict(Counter)
+    for c in calls:
+        counts[pos(c)][outcome(c)] += 1
+        # A hit ran nothing: show the seconds its own execution would have taken.
+        seconds[pos(c)][outcome(c)] += seg[(c.rollout, c.kind, c.seq)].cmd_s
+
+    # Timing misses: how long until the copy already running becomes visible, vs. running it yourself.
+    running = defaultdict(list)
+    for c in calls:
+        if c.cmd_s > 0:
+            running[c.key].append(c)
+    waits = []
+    for c in calls:
+        if c.outcome != "timing":
+            continue
+        fill = [x.t_end - seg[(x.rollout, x.kind, x.seq)].fill_lead
+                for x in running[c.key] if x is not c and x.t_issue <= c.t_issue < x.t_end]
+        if fill:
+            waits.append((c.kind, c.t_end - c.t_issue, max(min(fill) - c.t_issue, 0.0)))
+    return {"label": f"{run['label']} (cache-{run['cache']} trace)", "positions": positions,
+            "counts": counts, "seconds": seconds, "waits": waits}
+
+
+def _tf_stacked(ax, d, table, ylabel, fmt):
+    xs = range(len(d["positions"]))
+    bottom = [0.0] * len(xs)
+    for key, _, color in TF_OUTCOMES:
+        vals = [table[p][key] for p in d["positions"]]
+        ax.bar(xs, vals, bottom=bottom, color=color, width=0.7, edgecolor="white", linewidth=2)
+        bottom = [b + v for b, v in zip(bottom, vals)]
+    top = max(bottom)
+    for x, p, b in zip(xs, d["positions"], bottom):  # label only the timing misses: the subject of the figure
+        t = table[p]["timing"]
+        if t:
+            ax.text(x, b + top * 0.02, fmt(t), ha="center", va="bottom", fontsize=12, color=INK)
+    ax.set_xticks(list(xs), [str(p) for p in d["positions"]])
+    ax.set_xlabel("tool call position  ·  reward test" if "test" in d["positions"] else "tool call position")
+    ax.set_ylabel(ylabel)
+    ax.set_ylim(0, top * 1.15)
+    ax.yaxis.grid(True, color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+
+
+def _tf_scatter(ax, d):
+    # Floor: 0.05 s, or lower if a call ran faster than that (SQL queries do).
+    lo = min([TF_WAIT_FLOOR] + [own / 2 for _, own, _ in d["waits"] if own > 0])
+    hi = lo
+    for kind, name, color in (("tool", "tool call", VIOLET), ("score", "reward test", TEST)):
+        pts = [(max(own, lo), max(w, lo)) for k, own, w in d["waits"] if k == kind]
+        if not pts:
+            continue
+        xs, ys = zip(*pts)
+        ax.scatter(xs, ys, s=40, color=color, alpha=0.75, edgecolor="white", linewidth=1, label=name, zorder=3)
+        hi = max(hi, *xs, *ys)
+    hi *= 1.5
+    ax.plot([lo, hi], [lo, hi], color=INK2, linewidth=1.2, linestyle="--", zorder=2)
+    ax.text(0.97, 0.03, "dashed: wait = run it yourself\nbelow it, waiting is faster", transform=ax.transAxes,
+            ha="right", va="bottom", fontsize=11, color=INK2)
+    below = sum(w < own for _, own, w in d["waits"])
+    ax.text(0.03, 0.97, f"waiting is faster for\n{below} of {len(d['waits'])} timing misses",
+            transform=ax.transAxes, ha="left", va="top", fontsize=12, color=INK)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    for axis in (ax.xaxis, ax.yaxis):  # short ranges get crowded minor labels otherwise
+        axis.set_minor_formatter(NullFormatter())
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(lo, hi)
+    ax.set_xlabel("run it yourself (s)")
+    ax.set_ylabel("wait for the running copy (s)")
+    ax.grid(True, color=GRID, linewidth=0.8, which="major")
+    ax.set_axisbelow(True)
+
+
+def workload_family(workload: str) -> str:
+    """Terminal-Bench easy and medium share one timing_free figure; other workloads get their own."""
+    return "tb" if workload.startswith("tb-") else workload
+
+
+def fig_timing_free(runs, out, name, title=None, model=None):
+    data = [timing_free_data(r) for r in runs]
+    height = 5.6 * len(data)
+    fig, axes = plt.subplots(len(data), 3, figsize=(20, height), squeeze=False,
+                             gridspec_kw={"width_ratios": [1, 1, 0.9]})
+    for row, d in zip(axes, data):
+        _tf_stacked(row[0], d, d["counts"], "calls", lambda v: f"{v}")
+        _tf_stacked(row[1], d, d["seconds"], "command seconds", lambda v: f"{v:,.0f} s" if v >= 10 else f"{v:.2g} s")
+        _tf_scatter(row[2], d)
+        row[0].set_title(f"{d['label']}\ncalls by position", fontsize=15)
+        row[1].set_title("command seconds by position", fontsize=15)
+        row[2].set_title("each timing miss: wait, or run it?", fontsize=15)
+    # Header in inches, so it sits the same way whatever the number of rows.
+    top = 1 - 0.8 / height
+    dots = [("tool call (right)", VIOLET)]
+    if any("test" in d["positions"] for d in data):
+        dots.append(("reward test (right)", TEST))
+    fig.legend(handles=[Patch(color=c, label=n) for _, n, c in TF_OUTCOMES]
+               + [Line2D([], [], marker="o", linestyle="", color=c, markersize=8, label=n) for n, c in dots],
+               loc="lower left", bbox_to_anchor=(0.0, top), ncol=5, fontsize=13)
+    head = "Free container starts, default policy" + (f" ({model})" if model else "")
+    fig.suptitle(f"{head}: {title or 'where timing misses are, and whether waiting beats running'} "
+                 "(numbers above bars: timing misses)",
+                 x=0.0, y=1 + 0.45 / height, ha="left", fontsize=17, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, top))
+    save(fig, out, name)
 
 
 # ---------------------------------------------------------------- concept
@@ -675,14 +899,27 @@ def main():
         titles = TAKEAWAYS.get(name, {})
         fig_time_breakdown(runs, out)
         fig_latency(runs, out)
-        fig_miss_classes(runs, out, titles.get("miss_classes"))
+        fig_miss_classes(runs, out, titles.get("miss_classes", "Hits, timing misses and cold misses among tool calls, "
+                                                               "as recorded"))
         fig_by_turn(runs, out)
+        free = [free_classes(r) for r in runs]
+        fig_miss_classes(free, out, titles.get("miss_classes_free", "Hits, timing misses and cold misses among tool "
+                                                                    "calls, with free container starts"),
+                         name="miss_classes_free", note=FREE_NOTE)
+        fig_by_turn(free, out, name="by_turn_free", note=FREE_NOTE)
         fig_timelines(runs, out, titles.get("rollout_timelines"))
         fig_budget(runs, out, titles.get("time_budget"))
         for run in runs:
             if run["cache"] == "on" and (run["df"]["cls"] == "timing").any():
                 fig_siblings(run, out, f"siblings_{run['workload']}")
-        if name == "full":
+        families = {}
+        for run in runs:  # runs are in WORKLOADS order
+            families.setdefault(workload_family(run["workload"]), []).append(run)
+        for fam, fam_runs in families.items():
+            wl_order = list(dict.fromkeys(r["workload"] for r in fam_runs))  # easy before medium
+            fam_runs = sorted(fam_runs, key=lambda r: (wl_order.index(r["workload"]), r["cache"] != "off"))
+            fig_timing_free(fam_runs, out, f"timing_free_{fam}", titles.get(f"timing_free_{fam}"), MODELS.get(name))
+        if name == "full-1.5b":
             # Legacy n16: before and after the TCP_NODELAY fix, on the same task.
             n16 = by_workload(load_dataset("n16"))["sql"]
             fig_nodelay([n16["on"], n16["on-nodelay"], n16["off"]], out)
