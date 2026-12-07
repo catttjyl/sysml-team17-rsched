@@ -22,15 +22,12 @@ The same runs as [`sql_full_b4n8`](../sql_full_b4n8/README.md), with Qwen2.5-7B-
 | Tasks seen                            | 80               | 80               |
 | Rollouts with no tool call            | 15               | 30               |
 | Tool calls                            | 1,362            | 1,296            |
-| **Free container starts**             |                  |                  |
 | Cold / timing / hit                   | 1,183 / 20 / 159 | 1,126 / 23 / 147 |
 | Hit rate                              | 11.7%            | 11.3%            |
 | Upper bound                           | 13.1%            | 13.1%            |
 | Hits + timing misses on first call    | 82 of 179        | 97 of 170        |
 | Timing-miss seconds                   | 1.1              | 3.3              |
 | Timing misses where waiting is faster | 16 of 20         | 16 of 23         |
-| **As recorded**                       |                  |                  |
-| Cold / timing / hit                   | 1,183 / 20 / 159 | 1,126 / 23 / 147 |
 | Median cold call (ms)                 | 2.0              | 1.6              |
 | Tool time (s)                         | 10               | 12               |
 | Generation time (s)                   | 3,638            | 4,063            |
@@ -40,8 +37,6 @@ The same runs as [`sql_full_b4n8`](../sql_full_b4n8/README.md), with Qwen2.5-7B-
 With cache off, "hit" means "would have hit": the same key had already finished.
 
 Hit rate is hits over tool calls. Upper bound adds the timing misses: the hit rate a scheduler could reach by waiting on every one of them.
-
-SQL has no containers, so free container starts change nothing about the runs themselves. The "Free container starts" rows come from replaying each run in the simulator (`sandbox="free"`, default policy), the same as for Terminal-Bench, so the two workloads are counted the same way. In these runs the replay gives the same classes as the recorded runs. SQL has no reward test call: the reward is not a cached call.
 
 ## Notes
 
