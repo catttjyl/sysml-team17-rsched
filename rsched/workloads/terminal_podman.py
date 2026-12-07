@@ -55,23 +55,86 @@ LOG_OUTPUT_GAPS = os.environ.get("RSCHED_LOG_OUTPUT_GAPS", "1") != "0"
 # line, and logs how long its setup (installing curl, uv and pytest) takes before
 # pytest starts: the data for pre-installing test dependencies.
 TRACE_TESTS = os.environ.get("RSCHED_TRACE_TESTS", "0") != "0"
+# Idle-output timeout: stop a command (cmd) or run-tests.sh (test) once its output
+# has not grown for this many seconds; 0 turns it off. Phase-1 data: no test that
+# was silent for over 30 s passed. A command's output goes through SHELL_WRAPPER's
+# `head`, which buffers it until the command ends, so for commands silence is
+# about the whole run time and this acts as a wall-clock limit instead.
+IDLE_TIMEOUT = {
+    "cmd": float(os.environ.get("RSCHED_IDLE_TIMEOUT_CMD", "0")),
+    "test": float(os.environ.get("RSCHED_IDLE_TIMEOUT_TEST", "0")),
+}
 # RSCHED_PRESTART=1: take a container from the warm pool (rsched/pool.py) if one is ready.
 PRESTART = os.environ.get("RSCHED_PRESTART", "0") != "0"
 TRACE_PS4 = "+ $(date +%s.%N) "
 
 
+# RSCHED_PRESTAGED_UV=<dir with uv and uvx>: skip the test script's tool setup
+# (apt-get update, apt-get install curl, the uv installer: ~10 s of a ~12 s
+# test) and copy these binaries in instead. Same uv version as the installer
+# (0.7.13); the venv and pytest are still made by the script.
+PRESTAGED_UV = os.environ.get("RSCHED_PRESTAGED_UV", "")
+PRESTAGED_BIN = "/tests/.rsched-bin"
+_UV_INSTALL = re.compile(r"^\s*curl [^\n]*astral\.sh/uv/[^\n]*\|\s*sh\s*$", re.MULTILINE)
+_UV_ENV = re.compile(r"^\s*(source|\.) \$HOME/\.local/bin/env\s*$", re.MULTILINE)
+_APT_UPDATE = re.compile(r"^\s*apt-get update[^\n]*$", re.MULTILINE)
+_APT_CURL = re.compile(r"^\s*apt-get install -y curl\s*$", re.MULTILINE)
+
+
+def prestaged_body(body: str, tests_text: str = "") -> Optional[str]:
+    """``body`` without its uv setup, using PRESTAGED_BIN instead, or None if it
+    does not install uv the standard way. curl is still installed if the script
+    or the tests (``tests_text``) use it for anything else, and apt-get update
+    is kept if anything else is installed with apt."""
+    if not (_UV_INSTALL.search(body) and _UV_ENV.search(body)):
+        return None
+    out = _UV_ENV.sub("", _UV_INSTALL.sub("", body))
+    code = re.sub(r"^\s*#.*$", "", out, flags=re.MULTILINE)  # what runs, without comments
+    if "curl" not in _APT_CURL.sub("", code) and "curl" not in tests_text:
+        out = _APT_CURL.sub("", out)
+        code = _APT_CURL.sub("", code)
+    if "apt-get install" not in code and "apt install" not in code:
+        out = _APT_UPDATE.sub("", out)
+    lines = out.split("\n")
+    at = 1 if lines and lines[0].startswith("#!") else 0  # keep the shebang first
+    lines.insert(at, f'export PATH="{PRESTAGED_BIN}:$PATH"  # rsched: uv copied in, not installed')
+    return "\n".join(lines)
+
+
+def traced_body(body: str) -> str:
+    """``body`` tracing itself with timestamps. PS4 is set in the script, not the
+    environment: bash ignores an inherited PS4 when run as root, which the tests are."""
+    return f"PS4='{TRACE_PS4}'\nset -x\n{body}"
+
+
 def traced_script(path: str) -> str:
-    """A temp copy of ``path`` that traces itself with timestamps. PS4 is set in
-    the script, not the environment: bash ignores an inherited PS4 when run as
-    root, which the tests are."""
+    """A temp copy of ``path`` that traces itself (see ``traced_body``)."""
+    with open(path) as fh:
+        return _temp_script(traced_body(fh.read()))
+
+
+def _temp_script(body: str) -> str:
     import tempfile
 
-    with open(path) as fh:
-        body = fh.read()
     fd, out = tempfile.mkstemp(prefix="rsched-run-tests-", suffix=".sh")
     with os.fdopen(fd, "w") as fh:
-        fh.write(f"PS4='{TRACE_PS4}'\nset -x\n{body}")
+        fh.write(body)
     return out
+
+
+def _tests_text(tests_dir: str) -> str:
+    """All text in the task's tests/ dir, to see whether the tests use curl."""
+    parts = []
+    for root, _, files in os.walk(tests_dir):
+        for name in files:
+            try:
+                with open(os.path.join(root, name), errors="replace") as fh:
+                    parts.append(fh.read(1_000_000))
+            except OSError:
+                pass
+    return "\n".join(parts)
+
+
 _TRACE_LINE = re.compile(r"^\++ (\d+\.\d+) (.*)$", re.MULTILINE)
 
 
@@ -258,13 +321,21 @@ class PodmanSandbox(Sandbox):
         # `timeout` runs inside the container, because killing podman exec on
         # the host would leave the command running.
         user_args = ["--user", user] if user else []
-        progress: Optional[dict] = {} if LOG_OUTPUT_GAPS and kind else None
+        idle = IDLE_TIMEOUT.get(kind) or None
+        progress: Optional[dict] = {} if (LOG_OUTPUT_GAPS or idle) and kind else None
         t_start = time.time()
         code, out = await run_argv(
             [PODMAN, "exec", *user_args, self.env_id, "timeout", "-k", "5", str(timeout), *argv],
             timeout + EXEC_GRACE_S,
             progress=progress,
+            idle_timeout=idle,
         )
+        if progress and progress.get("idle_killed"):
+            # Killing podman exec on the host leaves the command running in the
+            # container; stop everything there but PID 1 (and this kill itself).
+            await run_argv(
+                [PODMAN, "exec", "--user", "root", self.env_id, "sh", "-c", "kill -9 -1"], PODMAN_TIMEOUT_S
+            )
         if progress is not None:
             if kind == "test" and TRACE_TESTS:
                 progress.update(test_stages(out, t_start, time.time()))
@@ -279,14 +350,19 @@ class PodmanSandbox(Sandbox):
         tests = os.path.join(task.task_dir, "tests")
         if os.path.isdir(tests):
             await self.copy_in(tests + "/.", TEST_DIR + "/")
-        source = os.path.join(task.task_dir, "run-tests.sh")
+        with open(os.path.join(task.task_dir, "run-tests.sh")) as fh:
+            body = fh.read()
+        prestaged = prestaged_body(body, _tests_text(tests)) if PRESTAGED_UV else None
+        if prestaged is not None:
+            await self.copy_in(PRESTAGED_UV, PRESTAGED_BIN)  # creates the dir
+            body = prestaged
         if TRACE_TESTS:
-            source = traced_script(source)
+            body = traced_body(body)
+        source = _temp_script(body)
         try:
             await self.copy_in(source, f"{TEST_DIR}/run-tests.sh")
         finally:
-            if TRACE_TESTS:
-                os.unlink(source)
+            os.unlink(source)
         # Not in the shared shell state: the harness also runs tests in a new shell.
         script = f"{TEST_DIR}/run-tests.sh"
         argv = ("bash", script)

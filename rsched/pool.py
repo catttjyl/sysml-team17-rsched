@@ -16,8 +16,9 @@ A wrong prediction only wastes starts: a rollout with no pooled container starts
 its own, as before.
 
 Hand-off between processes: a ready container is an empty file
-``<POOL_DIR>/<step>/<task>/<container name>``. A rollout claims it by deleting
-the file (only one process can), so no lock is needed.
+``<POOL_DIR>/<step>/<task>/<container name>``. A rollout claims it by renaming
+the file to a name of its own (only one rename can succeed; two unlinks of the
+same file can both succeed on macOS), then deleting it, so no lock is needed.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import asyncio
 import json
 import os
 import shutil
+import threading
 import time
 from typing import Optional
 
@@ -52,10 +54,15 @@ def claim(task: str, pool_dir: str = POOL_DIR) -> Optional[str]:
         except (FileNotFoundError, NotADirectoryError):
             continue
         for name in names:
+            if name.startswith("."):
+                continue  # being claimed
+            src = os.path.join(d, name)
+            mine = os.path.join(d, f".{name}.{os.getpid()}.{threading.get_ident()}")
             try:
-                os.unlink(os.path.join(d, name))
+                os.rename(src, mine)  # only one claimer's rename finds src
             except FileNotFoundError:
                 continue  # another rollout took it
+            os.unlink(mine)
             return name
     return None
 
@@ -145,7 +152,7 @@ async def _remove_step(step: int, timeline) -> None:
     from rsched.workloads.terminal_podman import PODMAN, PODMAN_TIMEOUT_S
 
     d = os.path.join(POOL_DIR, str(step))
-    names = [n for _, _, files in os.walk(d) for n in files]
+    names = [n for _, _, files in os.walk(d) for n in files if not n.startswith(".")]
     shutil.rmtree(d, ignore_errors=True)  # first, so nobody claims what we remove
     if names:
         await run_argv([PODMAN, "rm", "-f", *names], PODMAN_TIMEOUT_S)

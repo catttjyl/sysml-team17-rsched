@@ -58,11 +58,16 @@ def _copy(src: str, dst: str) -> None:
     shutil.copytree(src, dst, symlinks=True)
 
 
-async def _wait_watching(proc, fh, timeout: float, progress: dict, poll_s: float) -> None:
+async def _wait_watching(
+    proc, fh, timeout: float, progress: dict, poll_s: float, idle_timeout: Optional[float] = None
+) -> None:
     """Wait for ``proc`` like ``asyncio.wait_for(proc.wait(), timeout)``, sampling the
     output file's size every ``poll_s`` s. Fills ``progress`` with when output first
     grew, the longest stretch without new output (from the start, between growths
-    and up to the exit) and the silence at the end, to ``poll_s`` resolution."""
+    and up to the exit) and the silence at the end, to ``poll_s`` resolution.
+
+    With ``idle_timeout``, also time out once the output has not grown for that
+    long, and set ``progress["idle_killed"]``."""
     t0 = time.monotonic()
     last_t, last_size, first, longest = t0, 0, None, 0.0
     waiter = asyncio.ensure_future(proc.wait())
@@ -81,6 +86,9 @@ async def _wait_watching(proc, fh, timeout: float, progress: dict, poll_s: float
                 break
             if now - t0 >= timeout:
                 raise asyncio.TimeoutError
+            if idle_timeout and now - last_t >= idle_timeout:
+                progress["idle_killed"] = True
+                raise asyncio.TimeoutError
     finally:
         now = time.monotonic()
         progress.update(
@@ -95,7 +103,12 @@ async def _wait_watching(proc, fh, timeout: float, progress: dict, poll_s: float
 
 
 async def run_argv(
-    argv: List[str], timeout: float, progress: Optional[dict] = None, poll_s: float = 0.5, **kwargs: Any
+    argv: List[str],
+    timeout: float,
+    progress: Optional[dict] = None,
+    poll_s: float = 0.5,
+    idle_timeout: Optional[float] = None,
+    **kwargs: Any,
 ) -> tuple[int, str]:
     """Run a command and return (exit code, full output). A timeout returns code -9.
 
@@ -105,7 +118,8 @@ async def run_argv(
     reading the file avoids that.
 
     With ``progress`` (a dict), also record how output arrived over time (see
-    ``_wait_watching``): the data for an idle-output timeout.
+    ``_wait_watching``): the data for an idle-output timeout. ``idle_timeout``
+    (needs ``progress``) also stops the command after that long without output.
     """
     with tempfile.TemporaryFile() as fh:
         proc = await asyncio.create_subprocess_exec(
@@ -120,7 +134,7 @@ async def run_argv(
             if progress is None:
                 await asyncio.wait_for(proc.wait(), timeout)
             else:
-                await _wait_watching(proc, fh, timeout, progress, poll_s)
+                await _wait_watching(proc, fh, timeout, progress, poll_s, idle_timeout)
         except asyncio.TimeoutError:
             try:
                 os.killpg(proc.pid, 9)
