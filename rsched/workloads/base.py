@@ -22,6 +22,8 @@ from tvclient import Sandbox, TestToolCall, ToolCall
 
 def cache_path(history: List[ToolCall]) -> List[str]:
     """The exact key tvclient's executor looks up: stateful prefix + current call."""
+    if not history:  # a rollout that ran no command: its test runs on the untouched container
+        return []
     prefix, current = history[:-1], history[-1]
     return [c.serialize() for c in prefix if c.will_mutate_state()] + [current.serialize()]
 

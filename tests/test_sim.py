@@ -337,6 +337,7 @@ def test_policy_run_waits_are_dropped(tmp_path):
     s = summarize(simulate(run, Policy.parse("default"), sandbox="fixed"))
     assert s["tool"]["timing"] == 1
 
+
 def test_oracle_turns_timing_miss_into_free_hit(siblings):
     run = load_run(siblings)
     o = summarize(simulate(run, Policy.parse("oracle"), sandbox="fixed"))
@@ -412,3 +413,68 @@ def test_hold_est_with_test_limit(tmp_path):
     assert summarize(simulate(run, Policy.parse("hold:est"), sandbox="fixed"))["test"]["hits"] == 0
     assert summarize(simulate(run, Policy.parse("hold:est+test:inf"), sandbox="fixed"))["test"]["hits"] == 1
 
+
+@pytest.fixture
+def two_starts(tmp_path):
+    """A and B each run their own call at t=1, so both need a container at once."""
+    a = [("gen", 0, 1, {}), ("tool", 1, 1 + SB + CMD, _tool("k1", 1)), ("gen", 19, 20, {}), ("score", 20, 20 + TEST, {})]
+    b = [("gen", 0, 1, {}), ("tool", 1, 1 + SB + CMD, _tool("k2", 1)), ("gen", 19, 20, {}), ("score", 20, 20 + TEST, {})]
+    run = load_run(_write(tmp_path, [("A", a), ("B", b)]))
+    run.sandbox_svc = 10.0  # fixed lock time per start, no calibration
+    return run
+
+
+def test_start_slots_let_starts_overlap(two_starts):
+    one = summarize(simulate(two_starts, Policy.parse("default"), sandbox="queue"))
+    two = summarize(simulate(two_starts, Policy.parse("default"), sandbox="queue", start_slots=2))
+    assert one["sandbox_s"] == pytest.approx(10.0 + 20.0)  # B queues behind A
+    assert two["sandbox_s"] == pytest.approx(10.0 + 10.0)  # both start at once
+    assert two["makespan_total"] < one["makespan_total"]
+    with pytest.raises(ValueError):
+        simulate(two_starts, Policy.parse("default"), sandbox="free", start_slots=2)
+
+
+def test_prestart_hides_the_start_queue(two_starts):
+    s = summarize(simulate(two_starts, Policy.parse("default"), sandbox="queue", prestart=True))
+    assert s["sandbox_s"] == 0.0  # the first step's pool is filled during initialization
+    free = summarize(simulate(two_starts, Policy.parse("default"), sandbox="free"))
+    assert s["makespan_total"] == pytest.approx(free["makespan_total"])
+    with pytest.raises(ValueError):
+        simulate(two_starts, Policy.parse("default"), sandbox="fixed", prestart=True)
+
+
+def test_cap_commands_cuts_long_commands(tmp_path):
+    from rsched.sim.engine import cap_commands
+
+    a = [("gen", 0, 1, {}), ("tool", 1, 1 + SB + 30.0, _tool("k1", 1)), ("gen", 47, 48, {}), ("score", 48, 48 + TEST, {})]
+    run = load_run(_write(tmp_path, [("A", a)]))
+    cut = cap_commands(run, 10.0)
+    seg = next(s for s in cut.steps[0].rollouts[0].segs if s.kind == "tool")
+    assert seg.cmd_s == 10.0 and seg.timed_out and not seg.cacheable
+    orig = next(s for s in run.steps[0].rollouts[0].segs if s.kind == "tool")
+    assert orig.cmd_s == pytest.approx(30.0) and not orig.timed_out  # the run itself is unchanged
+    full = summarize(simulate(run, Policy.parse("default"), sandbox="fixed"))
+    short = summarize(simulate(cut, Policy.parse("default"), sandbox="fixed"))
+    assert full["makespan_total"] - short["makespan_total"] == pytest.approx(20.0)
+    assert short["timed_out_calls"] == 1
+
+
+def test_eager_start_overlaps_first_generation(tmp_path):
+    """A generates for 5 s before its first call: eager starts the container meanwhile."""
+    a = [("gen", 0, 5, {}), ("tool", 5, 5 + SB + CMD, _tool("k1", 1)), ("gen", 23, 24, {}), ("score", 24, 24 + TEST, {})]
+    run = load_run(_write(tmp_path, [("A", a)]))
+    run.sandbox_svc = 10.0
+    lazy = summarize(simulate(run, Policy.parse("default"), sandbox="queue"))
+    eager = summarize(simulate(run, Policy.parse("default"), sandbox="queue", eager=True))
+    assert lazy["sandbox_s"] == pytest.approx(10.0)
+    assert eager["sandbox_s"] == pytest.approx(5.0)  # ready at 10, asked for at 5
+    assert lazy["makespan_total"] - eager["makespan_total"] == pytest.approx(5.0)
+
+
+def test_cap_only_timed_out_keeps_normal_commands(tmp_path):
+    from rsched.sim.engine import cap_commands
+
+    a = [("gen", 0, 1, {}), ("tool", 1, 1 + SB + 30.0, _tool("k1", 1)), ("gen", 47, 48, {}), ("score", 48, 48 + TEST, {})]
+    run = load_run(_write(tmp_path, [("A", a)]))
+    seg = next(s for s in cap_commands(run, 1e-3, only_timed_out=True).steps[0].rollouts[0].segs if s.kind == "tool")
+    assert seg.cmd_s == pytest.approx(30.0)  # 30 s is not a timeout: kept

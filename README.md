@@ -34,8 +34,8 @@ Findings
 
 Next
 
-- Same real run on TB medium.
-- Check that the 7B TVCache build has TCP_NODELAY (7B SQL cold calls take 85 ms with cache on vs 1.5 ms off).
+- Longer runs (3 epochs) with `default` and `hold:10+test:inf` under the same environment settings.
+- Streamed output for tool commands, so the idle limit works for commands too.
 - Report the TCP_NODELAY fix upstream.
 
 Known limits
@@ -45,7 +45,7 @@ Known limits
 - Multi-service Terminal-Bench tasks are skipped.
 - SQL uses native function calling instead of SkyRL's `<sql>` tags. Reward: -1 with no `<solution>`, 0 wrong, 1 correct.
 - Policy state is per agent-loop worker, so siblings must land in the same worker (true for 4 prompts x 8 rollouts on 4 workers).
-- One real policy run so far. Run-to-run variation is not measured.
+- Real policy runs: 7B on TB easy and medium (`results/policy_runs_qwen7B/`), and ten 3B runs on TB easy (`results/phase1_3b_tb-easy/`, `results/phase2_3b_tb-easy/`).
 
 ## How it fits together
 
@@ -135,6 +135,33 @@ sbatch -A <account> --export=ALL,WORKLOAD=terminal,TERMINAL_DATA=terminal_easy,B
 ```
 
 Policies are off with `CACHE=off`. Waits are logged as `t_hold`, `hold_wait_s` and `hold` on `tool` and `score` events, and tool time leaves them out.
+
+## Environment settings (Terminal-Bench)
+
+These change the sandbox, not the scheduling policy. They apply under every policy and are logged to `node.txt`. Defaults match the earlier runs.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `RSCHED_CMD_TIMEOUT` | 600 | Per-command limit (s). A timed-out call is never cached. |
+| `RSCHED_START_SLOTS` | 1 | Containers that may start at once (1: one node-wide lock). |
+| `RSCHED_PRESTART` | 0 | 1: warm pool. The next step's containers start during the current step (`rsched/pool.py`). |
+| `RSCHED_IDLE_TIMEOUT_TEST` | 0 | Stop a reward test after this many seconds without output (0: off). |
+| `RSCHED_IDLE_TIMEOUT_CMD` | 0 | The same for tool commands. Their output is buffered until the command ends, so this does not work yet. |
+| `RSCHED_PRESTAGED_UV` | unset | Directory with `uv`/`uvx`: tests skip apt-get and the uv installer (about 10 s each). |
+| `RSCHED_TRACE_TESTS` | 0 | 1: time the setup part of `run-tests.sh` separately from pytest. |
+
+Simulated effect on total time, default policy, against the recorded start lock (`scripts/simulate_system.py`). Reuse alone (`hold:10+test:inf`) is −1.8% to −4.4% on the same runs.
+
+| Run (default policy)   | 4 start slots | warm pool | 180 s timeout | 300 s timeout | pool + 180 s |
+| ---------------------- | ------------- | --------- | ------------- | ------------- | ------------ |
+| 7B easy, cache on      | −20.5%        | −23.6%    | −2.5%         | +0.0%         | −26.1%       |
+| 7B easy, cache off     | −11.7%        | −14.1%    | −15.9%        | −11.4%        | −30.0%       |
+| 7B medium, cache on    | −14.0%        | −16.6%    | −26.2%        | −17.0%        | −42.1%       |
+| 7B medium, cache off   | −9.8%         | −11.8%    | −25.3%        | −16.3%        | −37.1%       |
+
+The timeout columns cut commands and assume later turns are unchanged. A 180 s limit cuts every 600 s hang and at most 1 normal command per easy run, but up to 5 on medium (`pip install torch`, a kernel build).
+
+Real runs with these settings (Qwen2.5-3B, TB easy, same task order): [`results/README_3b_tb-easy.md`](results/README_3b_tb-easy.md). Every policy replayed on those 10 traces: [`results/replay_3b_tb-easy.md`](results/replay_3b_tb-easy.md). `hold:10+test:inf` beats `default` on all 10 traces (+3.7 points tool hits, +13.5 points test hits) with the same reward.
 
 ## Simulator
 
