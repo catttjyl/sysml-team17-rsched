@@ -1,0 +1,6 @@
+node: nid002601
+               total        used        free      shared  buff/cache   available
+Mem:             251          19         238           0           1         231
+Swap:              0           0           0
+Filesystem      Size  Used Avail Use% Mounted on
+tmpfs           176G   33M  176G   1% /tmp

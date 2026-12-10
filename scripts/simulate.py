@@ -13,6 +13,9 @@ a free, instant hit. Container starts are free by default (``--sandbox free``).
 ``--sandbox fixed`` charges each rollout its recorded sandbox start instead of
 modelling the start lock (exact replay of the default schedule). ``--sandbox
 free`` makes starts cost nothing, as with a warm pool of pre-started containers.
+With ``--sandbox queue``, ``--start-slots K`` lets K starts run at once and
+``--prestart`` starts each step's containers ahead of time (see engine.py).
+``--cmd-cap S`` cuts tool commands at S seconds (a lower command timeout).
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from rsched.sim import Policy, load_run, simulate, summarize  # noqa: E402
-from rsched.sim.engine import lock_service  # noqa: E402
+from rsched.sim.engine import cap_commands, lock_service  # noqa: E402
 from rsched.sim.metrics import total_change_ci  # noqa: E402
 
 DEFAULT_POLICIES = ["default", "oracle", "hold:2", "hold:10", "hold:30", "hold:inf", "scout:30", "scout:inf", "scout:30+hold:inf"]
@@ -101,6 +104,9 @@ def main() -> None:
                     help="fixed: recorded generation times; shared: generations slow down under load (gpu.py)")
     ap.add_argument("--gpu-bg", type=float, default=0.0,
                     help="with --gpu shared: generations from other work running on every replica (busier GPUs)")
+    ap.add_argument("--start-slots", type=int, default=1, help="with --sandbox queue: starts that may run at once")
+    ap.add_argument("--prestart", action="store_true", help="with --sandbox queue: warm pool, one container per rollout")
+    ap.add_argument("--cmd-cap", type=float, default=None, help="cut tool commands at this many seconds")
     ap.add_argument("--json", help="write all summaries here")
     args = ap.parse_args()
 
@@ -108,6 +114,8 @@ def main() -> None:
     for path in args.runs:
         run = load_run(path, step_gap=args.step_gap, cmd_timeout=args.cmd_timeout, hit_latency=args.hit_latency)
         tr = trace_summary(run)
+        if args.cmd_cap:
+            run = cap_commands(run, args.cmd_cap)
         print(f"\n### {path}  ({run.workload}, cache {run.cache}, {len(run.steps)} steps, "
               f"hit latency {run.hit_latency * 1e3:.1f} ms, test hit {run.test_hit_latency:.2f} s, "
               + (f"sandbox lock {lock_service(run):.2f} s/start (uncontended {run.lone_svc:.2f} s), "
@@ -117,7 +125,8 @@ def main() -> None:
         print(HEADER)
         base = None
         for p in args.policies:
-            s = summarize(simulate(run, Policy.parse(p), sandbox=args.sandbox, gpu=args.gpu, gpu_bg=args.gpu_bg))
+            s = summarize(simulate(run, Policy.parse(p), sandbox=args.sandbox, gpu=args.gpu, gpu_bg=args.gpu_bg,
+                                   start_slots=args.start_slots, prestart=args.prestart))
             s["trace"] = tr
             s["sandbox_model"] = args.sandbox
             s["gpu_model"] = args.gpu

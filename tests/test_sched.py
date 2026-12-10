@@ -176,3 +176,14 @@ def test_test_key_without_tool_calls():
     assert test_key("t", []) != test_key("u", [])
     # only state-changing calls decide the test's key
     assert test_key("t", [C("ls", False), C("touch a", True)]) == test_key("t", [C("touch a", True)])
+
+
+def test_path_key_with_no_tool_call():
+    """A rollout that ran no command still gets a test key: its test runs on the
+    untouched container, so every such sibling of a task shares one key."""
+    pytest.importorskip("tvclient")
+    from rsched.workloads.base import cache_path, path_key
+
+    assert cache_path([]) == []
+    assert path_key("t", []) == path_key("t", [])
+    assert path_key("t", []) != path_key("u", [])
