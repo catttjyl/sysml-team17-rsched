@@ -107,6 +107,13 @@ def gpu_busy(run_dir: str) -> float | None:
     return statistics.mean(vals[first:]) if first is not None else None
 
 
+TEST_HIT_S = 1.0  # same rule as rsched.analysis.timeline_report: a cached test returns in under 1 s
+
+
+def test_hit(e: dict) -> bool:
+    return e.get("cache") != "off" and e["t_end"] - e["t_start"] < TEST_HIT_S
+
+
 def summarize(run_dir: str) -> dict:
     ev = load(run_dir)
     tools = [e for e in ev if e["ev"] == "tool"]
@@ -138,8 +145,8 @@ def summarize(run_dir: str) -> dict:
         "timing_miss": cls.get("timing", 0),
         "timing_miss_rate": term.get("timing_miss_rate"),
         "tool_upper_bound": term.get("upper_bound_hit_rate"),
-        "tests_run": len(tests),
-        "test_hit_rate": 1 - len(tests) / len(scores) if scores else None,
+        "tests_run": len(tests) if tests else None,  # executed tests, only traced with RSCHED_TRACE_TESTS=1
+        "test_hit_rate": sum(map(test_hit, scores)) / len(scores) if scores else None,
         "test_holds": sum(1 for e in scores if e.get("hold") not in (None, "none")),
         "test_seconds": test_wall,
         "test_timeouts": sum(1 for e in tests if e.get("timed_out")),
@@ -176,7 +183,7 @@ def by_epoch(run_dir: str, epoch_steps: int) -> list[dict]:
             end[e["uid"]] = max(end.get(e["uid"], 0), e["t"])
     windows = [(min(start[u] for u in g), max(end.get(u, start[u]) for u in g)) for g in groups]
     n_ep = (len(groups) + epoch_steps - 1) // epoch_steps
-    rows = [dict(epoch=k + 1, tool_calls=0, hit=0, timing=0, scores=0, tests_run=0, reward=0.0, step_s=[])
+    rows = [dict(epoch=k + 1, tool_calls=0, hit=0, timing=0, scores=0, test_hits=0, reward=0.0, step_s=[])
             for k in range(n_ep)]
     with open(os.path.join(run_dir, "tool_calls.csv")) as fh:
         for r in csv.DictReader(fh):
@@ -192,16 +199,13 @@ def by_epoch(run_dir: str, epoch_steps: int) -> list[dict]:
             row = rows[step_of[e["uid"]] // epoch_steps]
             row["scores"] += 1
             row["reward"] += e.get("reward") or 0.0
-        elif e["ev"] == "exec_output" and e.get("kind") == "test":
-            st = next((i for i, (a, b) in enumerate(windows) if a <= e["t_start"] <= b), None)
-            if st is not None:
-                rows[st // epoch_steps]["tests_run"] += 1
+            row["test_hits"] += test_hit(e)
     for i, (a, b) in enumerate(windows):
         rows[i // epoch_steps]["step_s"].append(b - a)
     for row in rows:
         n = row["scores"]
         row["tool_hit_rate"] = row["hit"] / row["tool_calls"] if row["tool_calls"] else None
-        row["test_hit_rate"] = 1 - row["tests_run"] / n if n else None
+        row["test_hit_rate"] = row["test_hits"] / n if n else None
         row["mean_reward"] = row["reward"] / n if n else None
         row["mean_step_s"] = statistics.mean(row["step_s"]) if row["step_s"] else None
         row["steps"] = len(row.pop("step_s"))
@@ -223,7 +227,7 @@ def main() -> None:
         epoch_steps, args = int(args[1]), args[2:]
     rows = [summarize(d) for d in args]
     print(
-        "| run | configuration | tool hit rate | timing misses | tests run / 640 | test hit rate | test time (s) |"
+        "| run | configuration | tool hit rate | timing misses | tests run | test hit rate | test time (s) |"
         " test timeouts | setup share of test | train time (min) | mean step (s) | max step (s) |"
         " GPU util | reward | warm pool |"
     )
@@ -231,7 +235,7 @@ def main() -> None:
     for r in rows:
         print(
             f"| {r['run']} | {r['config']} | {pct(r['tool_hit_rate'])} ({r['tool_hit']}/{r['tool_calls']}) |"
-            f" {r['timing_miss']} | {r['tests_run']} | {pct(r['test_hit_rate'])} | {num(r['test_seconds'])} |"
+            f" {r['timing_miss']} | {num(r['tests_run'])} | {pct(r['test_hit_rate'])} | {num(r['test_seconds'])} |"
             f" {r['test_timeouts']} | {pct(r['test_setup_share'])} | {num(r['train_minutes'], 1)} |"
             f" {num(r['mean_step_s'])} | {num(r['max_step_s'])} | {num(r['gpu_util_mean_pct'], 1)}% |"
             f" {num(r['mean_reward'], 3)} | {r['sandbox_starts_pooled']} |"
