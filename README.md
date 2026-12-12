@@ -163,7 +163,7 @@ The timeout columns cut commands and assume later turns are unchanged. A 180 s l
 
 Real runs with these settings (Qwen2.5-3B, TB easy, same task order): [`results/README_3b_tb-easy.md`](results/README_3b_tb-easy.md). Every policy replayed on those 10 traces: [`results/replay_3b_tb-easy.md`](results/replay_3b_tb-easy.md). `hold:10+test:inf` beats `default` on all 10 traces (+3.7 points tool hits, +13.5 points test hits) with the same reward.
 
-Final 7B runs with matched settings (TB easy over 3 epochs, TB medium over 20 steps): [`results/README_7b_final.md`](results/README_7b_final.md). Hold gets 16.6% tool hits vs 13.0% on easy (bound 17.2%), with its lead in epoch 1, and 4.8% vs 2.1% tool hits, 16.4% vs 1.9% test hits on medium.
+Final 7B runs, each pair with the same settings and task order (TB easy over 3 epochs, run twice; TB medium over 16 steps): [`results/README_7b_final.md`](results/README_7b_final.md). On easy, Hold gets 97% of the reuse in its trace in both pairs (default 78%), with its lead in epoch 1. On medium it gets 5.5% vs 1.8% tool hits and 18.8% vs 2.0% test hits.
 
 ## Simulator
 
