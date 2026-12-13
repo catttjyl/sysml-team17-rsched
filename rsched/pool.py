@@ -12,8 +12,12 @@ RandomSampler with ``torch.Generator()`` (data.seed is null, so the generator's
 fixed default seed), and the trainer draws one permutation before each epoch
 that it does not use. ``predict_steps`` replays this; the pool checks each step
 it sees in the timeline against the prediction and logs a ``pool_step`` event.
-A wrong prediction only wastes starts: a rollout with no pooled container starts
-its own, as before.
+veRL samples from the dataset *after* ``data.filter_overlong_prompts`` drops
+prompts longer than ``data.max_prompt_length``, so one dropped row changes every
+step; ``overlong_rows`` applies the same filter (pass ``--model`` and
+``--max-prompt-len``). A wrong prediction only wastes starts: a rollout with no
+pooled container starts its own, as before. After ``MISS_LIMIT`` wrong steps in a
+row the pool stops starting containers and logs ``pool_off``.
 
 Hand-off between processes: a ready container is an empty file
 ``<POOL_DIR>/<step>/<task>/<container name>``. A rollout claims it by renaming
@@ -34,6 +38,7 @@ from typing import Optional
 
 POOL_DIR = os.environ.get("RSCHED_POOL_DIR") or f"/tmp/rsched-pool-{os.getuid()}"
 PRESTART = os.environ.get("RSCHED_PRESTART", "0") != "0"
+MISS_LIMIT = 2  # wrong step predictions in a row before the pool stops
 
 
 def _task_dir_name(task: str) -> str:
@@ -67,14 +72,36 @@ def claim(task: str, pool_dir: str = POOL_DIR) -> Optional[str]:
     return None
 
 
-def predict_steps(train_parquet: str, batch: int, steps: int) -> list[list[str]]:
-    """Task ids per training step, in veRL's sampling order (see module doc)."""
+def tool_schemas(tools_yaml: Optional[str]) -> Optional[list[dict]]:
+    """The tool schemas veRL adds to the chat template (data.tool_config_path)."""
+    if not tools_yaml:
+        return None
+    import yaml
+
+    with open(tools_yaml) as fh:
+        return [t["tool_schema"] for t in yaml.safe_load(fh)["tools"]]
+
+
+def overlong_rows(prompts: list, model: str, max_len: int, tools: Optional[list[dict]] = None) -> list[int]:
+    """Rows veRL's filter_overlong_prompts drops (RLHFDataset): the chat template
+    with the generation prompt, and the tool schemas if any, is over max_len tokens."""
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(model)
+    kw = {"tools": tools} if tools else {}
+    return [i for i, p in enumerate(prompts)
+            if len(tok.apply_chat_template(list(p), add_generation_prompt=True, **kw)) > max_len]  # fmt: skip
+
+
+def predict_steps(train_parquet: str, batch: int, steps: int, drop: frozenset = frozenset()) -> list[list[str]]:
+    """Task ids per training step, in veRL's sampling order (see module doc).
+    ``drop``: row numbers veRL filters out before sampling."""
     import pandas as pd
     import torch
     from torchdata.stateful_dataloader.sampler import RandomSampler
 
     df = pd.read_parquet(train_parquet)
-    ids = [row["tvcache_task_id"] for row in df["extra_info"]]
+    ids = [row["tvcache_task_id"] for i, row in enumerate(df["extra_info"]) if i not in drop]
     sampler = RandomSampler(data_source=list(range(len(ids))), generator=torch.Generator())
     out: list[list[str]] = []
     while len(out) < steps:
@@ -159,20 +186,24 @@ async def _remove_step(step: int, timeline) -> None:
     timeline.log("pool_remove", step=step, unused=len(names))
 
 
-async def run_pool(train_parquet: str, batch: int, n: int, steps: int, poll_s: float = 1.0) -> None:
+async def run_pool(train_parquet: str, batch: int, n: int, steps: int, poll_s: float = 1.0,
+                   model: Optional[str] = None, max_prompt_len: Optional[int] = None,
+                   tools_yaml: Optional[str] = None) -> None:  # fmt: skip
     from rsched.timeline import get_timeline
     from rsched.workloads.terminal_podman import START_SLOTS
 
     timeline = get_timeline()
-    plan = predict_steps(train_parquet, batch, steps)
+    drop = frozenset(_dropped_rows(train_parquet, model, max_prompt_len, tools_yaml, timeline))
+    plan = predict_steps(train_parquet, batch, steps, drop)
     sem = asyncio.Semaphore(START_SLOTS)
     watcher = StepWatcher(os.path.dirname(timeline.path), batch, timeline.path)
     shutil.rmtree(POOL_DIR, ignore_errors=True)
     os.makedirs(POOL_DIR, exist_ok=True)
-    timeline.log("pool_plan", steps=plan, batch=batch, n=n)
+    timeline.log("pool_plan", steps=plan, batch=batch, n=n, dropped_rows=sorted(drop))
+    gate = MissGate()
 
     def fill(step: int) -> list[asyncio.Task]:
-        if step > len(plan):
+        if step > len(plan) or gate.off:
             return []
         return [asyncio.create_task(_start_one(t, step, n, sem, timeline)) for t in plan[step - 1] for _ in range(n)]
 
@@ -180,12 +211,42 @@ async def run_pool(train_parquet: str, batch: int, n: int, steps: int, poll_s: f
     while True:
         for step, seen in watcher.poll():
             predicted = plan[step - 1] if step <= len(plan) else []
-            timeline.log("pool_step", step=step, predicted=predicted, seen_first=seen[:1],
-                         match=bool(seen) and seen[0] in predicted)  # fmt: skip
+            match = bool(seen) and seen[0] in predicted
+            timeline.log("pool_step", step=step, predicted=predicted, seen_first=seen[:1], match=match)
+            if gate.update(match):
+                timeline.log("pool_off", step=step, misses=MISS_LIMIT)
             if step >= 2:
                 await _remove_step(step - 1, timeline)  # its rollouts are done: steps are synchronous
             pending = [p for p in pending if not p.done()] + fill(step + 1)
         await asyncio.sleep(poll_s)
+
+
+class MissGate:
+    """Turns the pool off after MISS_LIMIT wrong step predictions in a row."""
+
+    def __init__(self, limit: int = MISS_LIMIT):
+        self.limit, self.misses, self.off = limit, 0, False
+
+    def update(self, match: bool) -> bool:
+        """Record one step; True when this step turns the pool off."""
+        self.misses = 0 if match else self.misses + 1
+        if not self.off and self.misses >= self.limit:
+            self.off = True
+            return True
+        return False
+
+
+def _dropped_rows(train_parquet: str, model: Optional[str], max_len: Optional[int], tools_yaml: Optional[str],
+                  timeline) -> list[int]:  # fmt: skip
+    if not model or not max_len:
+        return []
+    import pandas as pd
+
+    try:
+        return overlong_rows(list(pd.read_parquet(train_parquet)["prompt"]), model, max_len, tool_schemas(tools_yaml))
+    except Exception as e:  # no tokenizer: predict without the filter; MissGate limits the waste
+        timeline.log("pool_filter_error", error=str(e)[:300])
+        return []
 
 
 def main() -> None:
@@ -194,13 +255,23 @@ def main() -> None:
     ap.add_argument("--batch", type=int, required=True, help="prompts per step (data.train_batch_size)")
     ap.add_argument("--n", type=int, required=True, help="rollouts per prompt")
     ap.add_argument("--steps", type=int, required=True)
+    ap.add_argument("--model", help="model dir, for veRL's overlong-prompt filter")
+    ap.add_argument("--max-prompt-len", type=int, help="data.max_prompt_length")
+    ap.add_argument("--tools", help="tool config yaml (data.tool_config_path)")
     ap.add_argument("--print-plan", action="store_true", help="print the predicted tasks per step and exit")
     args = ap.parse_args()
     if args.print_plan:
-        for i, tasks in enumerate(predict_steps(args.train, args.batch, args.steps), 1):
+        import pandas as pd
+
+        prompts = list(pd.read_parquet(args.train)["prompt"])
+        drop = frozenset(overlong_rows(prompts, args.model, args.max_prompt_len, tool_schemas(args.tools))
+                         if args.model and args.max_prompt_len else [])  # fmt: skip
+        print("dropped rows:", sorted(drop))
+        for i, tasks in enumerate(predict_steps(args.train, args.batch, args.steps, drop), 1):
             print(i, " ".join(tasks))
         return
-    asyncio.run(run_pool(args.train, args.batch, args.n, args.steps))
+    asyncio.run(run_pool(args.train, args.batch, args.n, args.steps, model=args.model,
+                         max_prompt_len=args.max_prompt_len, tools_yaml=args.tools))
 
 
 if __name__ == "__main__":

@@ -101,3 +101,46 @@ def test_sandbox_takes_pooled_container(tmp_path, monkeypatch):
     assert (b.env_id, b.pooled) == ("rsched-fresh", False)
     assert started == ["img", "localhost/rsched-snap:1"]
     assert not c.pooled
+
+
+def test_miss_gate_turns_off_after_consecutive_misses():
+    g = pool.MissGate(limit=2)
+    assert g.update(False) is False  # one miss
+    assert g.update(True) is False  # a match resets the count
+    assert g.update(False) is False
+    assert g.update(False) is True and g.off  # second miss in a row
+    assert g.update(False) is False and g.off  # reported once
+
+
+def test_overlong_rows_counts_template_and_tools(monkeypatch):
+    import sys
+    import types
+
+    class Tok:  # one token per character of the rendered prompt
+        def apply_chat_template(self, msgs, add_generation_prompt, tools=None):
+            text = "".join(m["content"] for m in msgs) + ("T" * 5 if tools else "") + "G"
+            return list(text)
+
+    fake = types.SimpleNamespace(AutoTokenizer=types.SimpleNamespace(from_pretrained=lambda _: Tok()))
+    monkeypatch.setitem(sys.modules, "transformers", fake)
+    prompts = [[{"content": "a" * 3}], [{"content": "b" * 8}], [{"content": "c" * 5}]]
+    assert pool.overlong_rows(prompts, "m", max_len=8) == [1]  # 4, 9, 6 tokens
+    assert pool.overlong_rows(prompts, "m", max_len=10, tools=[{"x": 1}]) == [1, 2]  # 9, 14, 11
+
+
+def test_tool_schemas_reads_config(tmp_path):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    schemas = pool.tool_schemas(os.path.join(root, "configs", "terminal_tools.yaml"))
+    assert [s["function"]["name"] for s in schemas] == ["bash"]
+    assert pool.tool_schemas(None) is None
+
+
+def test_predict_steps_skips_dropped_rows(tmp_path):
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("torchdata")
+    path = tmp_path / "train.parquet"
+    pd.DataFrame({"extra_info": [{"tvcache_task_id": f"t{i}"} for i in range(9)]}).to_parquet(path)
+    full = pool.predict_steps(str(path), batch=2, steps=8)
+    dropped = pool.predict_steps(str(path), batch=2, steps=8, drop=frozenset({4}))
+    assert all("t4" not in s for s in dropped)
+    assert dropped != full  # one dropped row changes the order of every epoch

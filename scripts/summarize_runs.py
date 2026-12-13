@@ -18,6 +18,9 @@ import os
 import statistics
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from rsched.sim.trace import score_hit  # noqa: E402
+
 
 def load(run_dir: str) -> list[dict]:
     ev = []
@@ -107,11 +110,8 @@ def gpu_busy(run_dir: str) -> float | None:
     return statistics.mean(vals[first:]) if first is not None else None
 
 
-TEST_HIT_S = 1.0  # same rule as rsched.analysis.timeline_report: a cached test returns in under 1 s
-
-
 def test_hit(e: dict) -> bool:
-    return e.get("cache") != "off" and e["t_end"] - e["t_start"] < TEST_HIT_S
+    return score_hit(e)  # logged hit flag, else a score in under 1 s
 
 
 def summarize(run_dir: str) -> dict:

@@ -60,7 +60,15 @@ from rsched.sim.gpu import FLAT, LoadProfile, SpeedCurve, assign_replicas, fit_c
 from rsched.timeline import load_events
 
 SNAPSHOT_MIN_S = 2.5  # cache-off fallback: commands at least this long are assumed snapshotted
-TRACE_HIT_S = 1.0  # a recorded test call faster than this was served from the cache
+TRACE_HIT_S = 1.0  # runs without a logged hit flag: a test faster than this was served from the cache
+
+
+def score_hit(sc: dict, cache: str | None = None) -> bool:
+    """Whether a score event's test came from the cache: the logged ``hit`` flag
+    (agent_loop, from Dec 2026), else the timing rule for older runs."""
+    if "hit" in sc:
+        return bool(sc["hit"])
+    return (cache or sc.get("cache")) != "off" and sc["t_end"] - sc["t_start"] < TRACE_HIT_S
 TEST_FILL_LEAD_S = 0.5  # a test result is inserted before the sandbox is stopped (trace: up to 0.43 s before t_end)
 
 
@@ -215,13 +223,13 @@ def load_run(
         if first is not None:
             reqs.append((first["t_start"], first["t_start"] + first["sandbox_start_s"], r))
         elif (workload == "terminal" and sc is not None and not any(not e["hit"] for e in tool_evs[r])
-              and not (cache != "off" and sc["t_end"] - sc["t_start"] < TRACE_HIT_S)):
+              and not score_hit(sc, cache)):
             reqs.append((sc["t_start"], None, r))
     # flock is not FIFO, so a FIFO replay can give a start longer than the whole test. Cap it so the
     # test keeps at least the 10th-percentile cold test time of rollouts that had a live sandbox.
     live_tests = [score_ev[r]["t_end"] - score_ev[r]["t_start"] for r in rids
                   if score_ev[r] is not None and any(not e["hit"] for e in tool_evs[r])
-                  and not (cache != "off" and score_ev[r]["t_end"] - score_ev[r]["t_start"] < TRACE_HIT_S)]
+                  and not score_hit(score_ev[r], cache)]
     test_floor = statistics.quantiles(live_tests, n=10)[0] if len(live_tests) > 1 else 0.0
     recon: dict[str, float] = {}
     lock_free = -math.inf
@@ -284,7 +292,7 @@ def load_run(
         if sc is None:
             continue
         dur = sc["t_end"] - sc["t_start"]
-        hit = cache != "off" and dur < TRACE_HIT_S
+        hit = score_hit(sc, cache)
         execd = [e for e in tool_evs[r] if not e["hit"]]
         had_sandbox = bool(execd) and execd[-1].get("error") is None  # an error closes it
         test_info[r] = (key, hit, broken_from(r) == math.inf)
