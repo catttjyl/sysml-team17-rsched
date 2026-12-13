@@ -7,7 +7,7 @@ Run directories are in [`policy_runs_qwen7B/`](policy_runs_qwen7B/).
 | Pair | Tasks | Steps | Settings (both runs) | Runs |
 |---|---|---|---|---|
 | TB easy, 3 epochs (×2) | 48 (`terminal_easy48`) | 36 (12 per epoch) | 4 start slots, warm pool, 180 s cmd limit, 30 s idle test stop | `tb-easy_3ep_{default,hold-10_test-inf}_7B`, same with `_r2` |
-| TB medium | 113 (`terminal_medium`) | first 16 (under 1 epoch) | 4 start slots, warm pool, 600 s cmd limit | `tb-medium_default_pool_7B`, `tb-medium_hold-10_test-inf_pool_7B` |
+| TB medium | 110 (`terminal_medium`: 111 train rows, 1 dropped by veRL as an overlong prompt) | first 16 (under 1 epoch) | 4 start slots, warm pool, 600 s cmd limit | `tb-medium_default_pool_7B`, `tb-medium_hold-10_test-inf_pool_7B` |
 
 Reward tests stay bounded with `test:inf`: a test is stopped at 180 s (`test_timeout`), and in the easy pairs after 30 s without output.
 
@@ -48,7 +48,9 @@ The Hold run reached the 3 h 30 min interactive limit at step 16 (steps 11 to 13
 - Hold's lead comes from epoch 1, before any task repeats: siblings can only share results if one waits for the other. From epoch 2 both policies hit results cached in earlier epochs, and they end up close.
 - Training time shows no consistent cost on easy (+5.6% in pair 1, −14% in pair 2), and reward is unchanged.
 - On medium, Hold gets 3× the tool hits and 9× the test hits, but steps took 14% longer on average. Medium steps are dominated by a few slow rollouts (the longest steps took 30 min in both runs), so 16 steps do not settle the time difference.
-- An earlier medium Hold run (`tb-medium_cache-on_hold10-testinf_pool`, 4.8% tool / 16.4% test hits, 20 steps) used a different task order and code copy, so it is kept for reference only.
+- An earlier medium Hold run (`tb-medium_cache-on_hold10-testinf_pool`, 4.8% tool / 16.4% test hits, 20 steps) trained on a different dataset (89 train rows, filtered by the oracle check, vs 111 here), so its task order differs and it is kept for reference only.
+- The medium set here was not filtered by the oracle check (`check_tbench_oracle.py`), so it includes tasks whose reference solution does not pass; this adds rollouts that cannot earn reward but does not change the comparison, since both runs use the same set.
+- The warm pool did not work on medium: it predicts each step's tasks from `train.parquet`, but veRL dropped one overlong prompt, so the sampling order differed and no step matched (0/20, 0/17; easy 36/36). Pool starts on medium (3/480, 7/399) were therefore wasted, in both runs equally.
 
 ## Reproduce
 
