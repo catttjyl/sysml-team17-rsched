@@ -7,6 +7,8 @@ Pipeline for _Reuse-aware rollout scheduling for cached agentic RL_. It runs veR
 | `sql` (SkyRL-SQL-653, plus a toy set) | `execute_sql(sql)` | read-only DB, stateless | path to the `.sqlite` file | the current query |
 | `terminal` (Terminal-Bench 1 easy, medium) | `bash(command)` | mutating | one container per rollout, forked from snapshots | the full command history |
 
+**Final poster:** [`poster/final_poster.pdf`](poster/final_poster.pdf). Final 7B results: [`results/README_7b_final.md`](results/README_7b_final.md).
+
 Pinned versions: **veRL v0.9.1** (torch 2.11+cu130, vLLM 0.24), tvcache-rust `main`, tvclient `main`.
 
 ## Progress
