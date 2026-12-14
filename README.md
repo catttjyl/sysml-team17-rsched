@@ -121,6 +121,8 @@ python scripts/tbench_images.py clean
 
 Replace `easy` with `medium` for the medium set. `RSCHED_CMD_TIMEOUT` sets the per-command limit (600 s).
 
+Two runs compare only if they use the same `train.parquet`: its rows (after the oracle filter, and after veRL drops prompts over `PROMPT_LEN` tokens) set the task order of every step. `node.txt` records the file's hash; check that it matches before comparing runs. If an image no longer builds (two medium QEMU tasks pin Debian bullseye security packages that were removed), see `results/README_7b_final.md`.
+
 ## Scheduling policies
 
 | `POLICY` | What it does |

@@ -12,7 +12,7 @@ rate and reward-test hit rate. Bars are the recorded hit rates; the dashed tick
 over each bar is that run's reuse bound (every repeat of a cacheable key hits).
 
 * Tool hit rate: report.json (hits / tool calls).
-* Test hit rate: score events faster than TRACE_HIT_S (served from the cache),
+* Test hit rate: score events served from the cache (rsched.sim.trace.score_hit),
   over all scored rollouts. The same rule the simulator's loader uses.
 * Reuse bound: rsched.sim's ``reuse_bound`` (calls - distinct keys), which does
   not depend on the policy the run used.
@@ -34,7 +34,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from rsched.sim import Policy, load_run, simulate, summarize  # noqa: E402
-from rsched.sim.trace import TRACE_HIT_S  # noqa: E402
+from rsched.sim.trace import score_hit  # noqa: E402
 
 INK, INK2, GRID = "#0b0b0b", "#52514e", "#e4e2dc"  # same as scripts/plot.py
 HIT, COLD = "#2a78d6", "#b5b3ad"
@@ -57,7 +57,7 @@ def run_rates(run_dir: str) -> dict:
                 if '"score"' in line:
                     e = json.loads(line)
                     if e.get("ev") == "score":
-                        scores.append(e["t_end"] - e["t_start"] < TRACE_HIT_S)
+                        scores.append(score_hit(e))
     bounds = summarize(simulate(load_run(run_dir), Policy.parse("default"), sandbox="fixed"))
     policy = ""
     for path in glob.glob(os.path.join(run_dir, "timeline", "*.jsonl")):

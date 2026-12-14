@@ -32,7 +32,6 @@ from collections import Counter, defaultdict
 
 from rsched.timeline import load_events
 
-TEST_HIT_S = 1.0  # rsched.sim.trace.TRACE_HIT_S
 
 
 def classify(tool_events: list[dict]) -> list[dict]:
@@ -97,8 +96,9 @@ def main() -> None:
         report[wl] = summarize([r for r in rows if r["workload"] == wl])
     scores = [e for e in events if e["ev"] == "score" and e.get("workload") == "terminal"]
     if scores and "terminal" in report:
-        # a test served from the cache returns in well under a second (same rule as rsched.sim.trace)
-        hits = [e for e in scores if e.get("cache") != "off" and e["t_end"] - e["t_start"] < TEST_HIT_S]
+        from rsched.sim.trace import score_hit
+
+        hits = [e for e in scores if score_hit(e)]
         report["terminal"]["tests"] = {
             "scored": len(scores),
             "hits": len(hits),
