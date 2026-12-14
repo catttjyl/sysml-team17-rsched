@@ -2,6 +2,11 @@
 and the test-time data behind the idle timeout (D) and prestaged uv (F).
 
     python scripts/summarize_runs.py results/phase1_3b_tb-easy/*_3b_tb-easy > table.md
+
+With --epoch-steps N (steps per epoch, e.g. 12 for 48 tasks at 4 prompts per step),
+a second table splits each run by epoch:
+
+    python scripts/summarize_runs.py --epoch-steps 12 results/policy_runs_qwen7B/tb-easy_3ep_*
 """
 
 from __future__ import annotations
@@ -55,6 +60,16 @@ def config_label(policy: str, settings: str) -> str:
     return " + ".join(parts)
 
 
+def step_groups(ev: list[dict], batch: int = 4) -> list[list[str]]:
+    """The groups (uids) of each step, in start order: `batch` groups per step."""
+    order, seen = [], set()
+    for t, uid in sorted((e["t"], e["uid"]) for e in ev if e["ev"] == "rollout_start"):
+        if uid not in seen:
+            seen.add(uid)
+            order.append(uid)
+    return [order[i : i + batch] for i in range(0, len(order) - batch + 1, batch)]
+
+
 def step_times(ev: list[dict]) -> list[float]:
     """Wall time of each step: groups (uids) in start order, `batch` groups per step."""
     starts = sorted((e["t"], e["uid"]) for e in ev if e["ev"] == "rollout_start")
@@ -92,6 +107,13 @@ def gpu_busy(run_dir: str) -> float | None:
     return statistics.mean(vals[first:]) if first is not None else None
 
 
+TEST_HIT_S = 1.0  # same rule as rsched.analysis.timeline_report: a cached test returns in under 1 s
+
+
+def test_hit(e: dict) -> bool:
+    return e.get("cache") != "off" and e["t_end"] - e["t_start"] < TEST_HIT_S
+
+
 def summarize(run_dir: str) -> dict:
     ev = load(run_dir)
     tools = [e for e in ev if e["ev"] == "tool"]
@@ -123,8 +145,8 @@ def summarize(run_dir: str) -> dict:
         "timing_miss": cls.get("timing", 0),
         "timing_miss_rate": term.get("timing_miss_rate"),
         "tool_upper_bound": term.get("upper_bound_hit_rate"),
-        "tests_run": len(tests),
-        "test_hit_rate": 1 - len(tests) / len(scores) if scores else None,
+        "tests_run": len(tests) if tests else None,  # executed tests, only traced with RSCHED_TRACE_TESTS=1
+        "test_hit_rate": sum(map(test_hit, scores)) / len(scores) if scores else None,
         "test_holds": sum(1 for e in scores if e.get("hold") not in (None, "none")),
         "test_seconds": test_wall,
         "test_timeouts": sum(1 for e in tests if e.get("timed_out")),
@@ -145,6 +167,51 @@ def summarize(run_dir: str) -> dict:
     }
 
 
+def by_epoch(run_dir: str, epoch_steps: int) -> list[dict]:
+    """Reuse, step time and reward per epoch. Tool classes come from tool_calls.csv
+    (by group), executed tests from exec_output events (by step time window: steps
+    do not overlap), rewards from score events (by group)."""
+    ev = load(run_dir)
+    groups = step_groups(ev)
+    step_of = {u: i for i, g in enumerate(groups) for u in g}
+    start: dict[str, float] = {}
+    end: dict[str, float] = {}
+    for e in ev:
+        if e["ev"] == "rollout_start":
+            start[e["uid"]] = min(start.get(e["uid"], e["t"]), e["t"])
+        elif e["ev"] == "rollout_end":
+            end[e["uid"]] = max(end.get(e["uid"], 0), e["t"])
+    windows = [(min(start[u] for u in g), max(end.get(u, start[u]) for u in g)) for g in groups]
+    n_ep = (len(groups) + epoch_steps - 1) // epoch_steps
+    rows = [dict(epoch=k + 1, tool_calls=0, hit=0, timing=0, scores=0, test_hits=0, reward=0.0, step_s=[])
+            for k in range(n_ep)]
+    with open(os.path.join(run_dir, "tool_calls.csv")) as fh:
+        for r in csv.DictReader(fh):
+            st = step_of.get(r["uid"])
+            if st is None:
+                continue
+            row = rows[st // epoch_steps]
+            row["tool_calls"] += 1
+            row["hit"] += r["class"] == "hit"
+            row["timing"] += r["class"] == "timing"
+    for e in ev:
+        if e["ev"] == "score" and e.get("uid") in step_of:
+            row = rows[step_of[e["uid"]] // epoch_steps]
+            row["scores"] += 1
+            row["reward"] += e.get("reward") or 0.0
+            row["test_hits"] += test_hit(e)
+    for i, (a, b) in enumerate(windows):
+        rows[i // epoch_steps]["step_s"].append(b - a)
+    for row in rows:
+        n = row["scores"]
+        row["tool_hit_rate"] = row["hit"] / row["tool_calls"] if row["tool_calls"] else None
+        row["test_hit_rate"] = row["test_hits"] / n if n else None
+        row["mean_reward"] = row["reward"] / n if n else None
+        row["mean_step_s"] = statistics.mean(row["step_s"]) if row["step_s"] else None
+        row["steps"] = len(row.pop("step_s"))
+    return rows
+
+
 def pct(x):
     return "" if x is None else f"{100 * x:.1f}%"
 
@@ -154,9 +221,13 @@ def num(x, d=0):
 
 
 def main() -> None:
-    rows = [summarize(d) for d in sys.argv[1:]]
+    args = sys.argv[1:]
+    epoch_steps = 0
+    if args[:1] == ["--epoch-steps"]:
+        epoch_steps, args = int(args[1]), args[2:]
+    rows = [summarize(d) for d in args]
     print(
-        "| run | configuration | tool hit rate | timing misses | tests run / 640 | test hit rate | test time (s) |"
+        "| run | configuration | tool hit rate | timing misses | tests run | test hit rate | test time (s) |"
         " test timeouts | setup share of test | train time (min) | mean step (s) | max step (s) |"
         " GPU util | reward | warm pool |"
     )
@@ -164,11 +235,23 @@ def main() -> None:
     for r in rows:
         print(
             f"| {r['run']} | {r['config']} | {pct(r['tool_hit_rate'])} ({r['tool_hit']}/{r['tool_calls']}) |"
-            f" {r['timing_miss']} | {r['tests_run']} | {pct(r['test_hit_rate'])} | {num(r['test_seconds'])} |"
+            f" {r['timing_miss']} | {num(r['tests_run'])} | {pct(r['test_hit_rate'])} | {num(r['test_seconds'])} |"
             f" {r['test_timeouts']} | {pct(r['test_setup_share'])} | {num(r['train_minutes'], 1)} |"
             f" {num(r['mean_step_s'])} | {num(r['max_step_s'])} | {num(r['gpu_util_mean_pct'], 1)}% |"
             f" {num(r['mean_reward'], 3)} | {r['sandbox_starts_pooled']} |"
         )
+    if epoch_steps:
+        print()
+        print("| run | configuration | epoch | steps | tool hit rate | timing misses | test hit rate |"
+              " mean step (s) | reward |")
+        print("|" + "---|" * 9)
+        for d, r in zip(args, rows):
+            for e in by_epoch(d, epoch_steps):
+                print(
+                    f"| {r['run']} | {r['config']} | {e['epoch']} | {e['steps']} |"
+                    f" {pct(e['tool_hit_rate'])} ({e['hit']}/{e['tool_calls']}) | {e['timing']} |"
+                    f" {pct(e['test_hit_rate'])} | {num(e['mean_step_s'])} | {num(e['mean_reward'], 3)} |"
+                )
     json.dump(rows, sys.stderr, indent=1)
 
 

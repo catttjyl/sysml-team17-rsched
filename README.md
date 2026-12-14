@@ -31,10 +31,11 @@ Findings
 - **Best policy: `hold:10+test:inf`.** Tool calls wait up to 10 s for a sibling's copy, reward tests wait with no limit. In the simulator it gets almost all the reuse `hold:inf` gets, and avoids waiting out 600 s timeouts. Total time changes by -0.7% to +0.5% with free starts.
 - **Real veRL run (7B, TB easy) matches the simulator.** Tool hit rate 7.4% to 12.0% (simulated 9.4%), test hit rate 9.8% to 18.9% (simulated 20.3%).
 - **Hold raises reuse but does not cut time once container start is excluded.** Time savings in the queued-start model come from fewer container starts.
+- **Over 3 epochs (7B, TB easy, two pairs with the same settings and task order), Hold gets 97% of the reuse in its trace; default gets 78%.** Hold's lead is in epoch 1, before tasks repeat; later epochs reuse earlier ones under both policies. No consistent time cost, same reward. See [`results/README_7b_final.md`](results/README_7b_final.md).
 
 Next
 
-- Longer runs (3 epochs) with `default` and `hold:10+test:inf` under the same environment settings.
+- Medium runs long enough to settle step time (the matched Hold run stopped at step 16).
 - Streamed output for tool commands, so the idle limit works for commands too.
 - Report the TCP_NODELAY fix upstream.
 
@@ -45,7 +46,7 @@ Known limits
 - Multi-service Terminal-Bench tasks are skipped.
 - SQL uses native function calling instead of SkyRL's `<sql>` tags. Reward: -1 with no `<solution>`, 0 wrong, 1 correct.
 - Policy state is per agent-loop worker, so siblings must land in the same worker (true for 4 prompts x 8 rollouts on 4 workers).
-- Real policy runs: 7B on TB easy and medium (`results/policy_runs_qwen7B/`), and ten 3B runs on TB easy (`results/phase1_3b_tb-easy/`, `results/phase2_3b_tb-easy/`).
+- Real policy runs: 7B on TB easy (two 3-epoch pairs) and medium (`results/policy_runs_qwen7B/`), and ten 3B runs on TB easy (`results/phase1_3b_tb-easy/`, `results/phase2_3b_tb-easy/`).
 
 ## How it fits together
 
@@ -162,6 +163,8 @@ Simulated effect on total time, default policy, against the recorded start lock 
 The timeout columns cut commands and assume later turns are unchanged. A 180 s limit cuts every 600 s hang and at most 1 normal command per easy run, but up to 5 on medium (`pip install torch`, a kernel build).
 
 Real runs with these settings (Qwen2.5-3B, TB easy, same task order): [`results/README_3b_tb-easy.md`](results/README_3b_tb-easy.md). Every policy replayed on those 10 traces: [`results/replay_3b_tb-easy.md`](results/replay_3b_tb-easy.md). `hold:10+test:inf` beats `default` on all 10 traces (+3.7 points tool hits, +13.5 points test hits) with the same reward.
+
+Final 7B runs, each pair with the same settings and task order (TB easy over 3 epochs, run twice; TB medium over 16 steps): [`results/README_7b_final.md`](results/README_7b_final.md). On easy, Hold gets 97% of the reuse in its trace in both pairs (default 78%), with its lead in epoch 1. On medium it gets 5.5% vs 1.8% tool hits and 18.8% vs 2.0% test hits.
 
 ## Simulator
 

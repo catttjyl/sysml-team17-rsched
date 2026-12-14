@@ -1,0 +1,57 @@
+{
+  "rollouts": 1152,
+  "gen_turns": 4202,
+  "terminal": {
+    "tool_calls": 3043,
+    "classes": {
+      "cold": 2549,
+      "hit": 478,
+      "timing": 16
+    },
+    "hit_rate": 0.15708182714426552,
+    "timing_miss_rate": 0.0052579691094314825,
+    "upper_bound_hit_rate": 0.16233979625369702,
+    "tool_seconds_total": 14236.922365903854,
+    "tool_seconds_by_class": {
+      "cold": 13471.279777050018,
+      "hit": 1.7639222145080566,
+      "timing": 763.878666639328
+    },
+    "by_call_position": {
+      "1": {
+        "cold": 639,
+        "hit": 306,
+        "timing": 8
+      },
+      "2": {
+        "cold": 629,
+        "hit": 91,
+        "timing": 1
+      },
+      "3": {
+        "cold": 540,
+        "hit": 46,
+        "timing": 1
+      },
+      "4": {
+        "cold": 421,
+        "timing": 6,
+        "hit": 21
+      },
+      "5": {
+        "cold": 320,
+        "hit": 14
+      }
+    },
+    "tests": {
+      "scored": 1152,
+      "hits": 227,
+      "hit_rate": 0.1970486111111111,
+      "held": 75,
+      "gave_up": 0,
+      "test_seconds_executed": 16457.634871721268
+    }
+  },
+  "mean_reward": 0.0763888888888889,
+  "gen_seconds_total": 4983.027681589127
+}
