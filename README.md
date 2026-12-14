@@ -1,117 +1,174 @@
-# reuse-sched: veRL + TVCache pipeline (Team 17)
+# Reuse-aware rollout scheduling for cached agentic RL
 
-Pipeline for _Reuse-aware rollout scheduling for cached agentic RL_. It runs veRL GRPO with tool calls served through **TVCache**, logs every call, and adds reuse-aware scheduling policies to the agent loop.
+CS5470 Final Project, Team 17: Yixuan Yang, Youlun Jiang, Alexander Joos, Yu Zhang
 
-| workload | tool | state | sandbox | cache key |
+Final poster: [PDF on Google Drive](https://drive.google.com/file/d/1grnehwpKDP68hSMkVZn5JOLKbHFToim9/view?usp=sharing)
+
+## Overview
+
+In agentic RL, each rollout calls tools: shell commands, SQL queries, and a reward test at the end. TVCache [1] caches tool results so a repeated call can return a stored result instead of running again. But a result can only be reused once it has finished.
+
+GRPO samples 8 sibling rollouts per prompt. Siblings start together and often send the same call at almost the same time, so they all miss the cache and each runs the call itself. We call this a **timing miss**: a repeated call that misses only because its first copy is still running. The cache knows about reuse, but veRL's scheduler does not.
+
+This project measures how much reuse is lost this way and builds a reuse-aware scheduler in veRL that wins it back without slowing training.
+
+## Main results
+
+- On Terminal-Bench, timing misses are about as common as hits. On TB medium, 18% of reward tests miss only on timing, against 1.7% that hit.
+- Timing misses cluster at the first tool call, where siblings start together, and at the reward test, where many siblings end with the same command history.
+- The best policy, `hold:10+test:inf`, lets a tool call wait up to 10 s for a sibling's identical call and lets a reward test wait without a limit.
+- In real Qwen2.5-7B training on TB easy over 3 epochs, it reaches 97% of the available reuse in both run pairs, against 78% for veRL's default. Timing misses fall from 93 and 133 to 16.
+- Training time shows no consistent cost (+5.6% and -14% in the two pairs), and reward is unchanged.
+- On SkyRL-SQL a tool call takes 1.5 ms, so there is nothing for a scheduler to win.
+
+## Method
+
+### System
+
+veRL GRPO with vLLM for generation and TVCache for tool calls, on one Perlmutter node with 4 A100 GPUs. Every generation, tool call and reward test is logged with its timing and cache key.
+
+| Workload | Tool | State | Sandbox | Cache key |
 |---|---|---|---|---|
-| `sql` (SkyRL-SQL-653, plus a toy set) | `execute_sql(sql)` | read-only DB, stateless | path to the `.sqlite` file | the current query |
-| `terminal` (Terminal-Bench 1 easy, medium) | `bash(command)` | mutating | one container per rollout, forked from snapshots | the full command history |
+| SkyRL-SQL (653 tasks) | `execute_sql(sql)` | read-only database | path to the `.sqlite` file | the current query |
+| Terminal-Bench 1 easy and medium | `bash(command)` | mutating | one container per rollout | the full command history |
 
-**Final poster:** [`poster/final_poster.pdf`](poster/final_poster.pdf). Final 7B results: [`results/README_7b_final.md`](results/README_7b_final.md).
+On Terminal-Bench the reward test also goes through the cache, keyed by the rollout's full command history.
 
-Pinned versions: **veRL v0.9.1** (torch 2.11+cu130, vLLM 0.24), tvcache-rust `main`, tvclient `main`.
+### Classifying every call
 
-## Progress
+| Class | Meaning | Recoverable |
+|---|---|---|
+| Hit | an identical call already finished | already saved |
+| Cold | first time this call is seen | no |
+| Timing | an identical call is still running | yes, by waiting |
 
-Done
+The reuse bound is (hits + timing misses) / calls: what a perfect scheduler could reach.
 
-- Pipeline runs on Perlmutter (1 node, 4x A100) for SkyRL-SQL and Terminal-Bench easy and medium, cache on and off.
-- Fixed a TVCache bug that added about 85 ms per call (TCP_NODELAY not set). `install.sh` applies the fix.
-- Measurement runs at 4 prompts x 8 rollouts x 20 steps (640 rollouts, the TVCache paper's setup):
-  - Qwen2.5-1.5B: `results/sql_full_b4n8/`, `results/tbench_full_b4n8/`
-  - Qwen2.5-7B (TP=2): `results/sql_full_b4n8_qwen7B/`, `results/tbench_full_b4n8_qwen7B/`
-- Container start is left out of tool time everywhere. Hits and timing misses are also recounted with free container starts.
-- Simulator (`rsched/sim/`): replays traces under hold, scout, group and oracle policies, with a GPU model and three container models.
-- Policies in veRL (`rsched/sched.py`, `POLICY=...`). Real 7B run with `hold:10+test:inf` on TB easy: `results/policy_runs_qwen7B/`.
-- Final figures: `results/final_figures/`.
+### Policies
 
-Findings
+| Policy | What it does |
+|---|---|
+| `default` | veRL as is |
+| `hold:<s>` | If a sibling is running the same call, wait up to `<s>` seconds for its result |
+| `hold:<a>+test:<b>` | Tool calls wait up to `<a>` seconds, reward tests up to `<b>` seconds |
+| `scout:<s>` | One rollout per group runs ahead; siblings start after its first result or after `<s>` seconds |
+| `group` | All siblings of a prompt go to the same vLLM replica |
+| `hold:est` | Wait only if the sibling's copy should finish before this rollout could run the call itself (simulator only) |
+| `oracle` | Every timing miss becomes a free hit (ceiling, simulator only) |
 
-- **H1 holds.** 96% of timing misses are on the first tool call (88% with free starts).
-- **H2 holds.** A SQL call takes about 2 ms, so there is nothing to save on SQL. A Terminal-Bench call takes 0.5 to 1.2 s, and tool time is 31% (easy) and 43% (medium) of generation plus tool time.
-- **Most reusable seconds on Terminal-Bench are reward tests**, not tool calls.
-- **Best policy: `hold:10+test:inf`.** Tool calls wait up to 10 s for a sibling's copy, reward tests wait with no limit. In the simulator it gets almost all the reuse `hold:inf` gets, and avoids waiting out 600 s timeouts. Total time changes by -0.7% to +0.5% with free starts.
-- **Real veRL run (7B, TB easy) matches the simulator.** Tool hit rate 7.4% to 12.0% (simulated 9.4%), test hit rate 9.8% to 18.9% (simulated 20.3%).
-- **Hold raises reuse but does not cut time once container start is excluded.** Time savings in the queued-start model come from fewer container starts.
-- **Over 3 epochs (7B, TB easy, two pairs with the same settings and task order), Hold gets 97% of the reuse in its trace; default gets 78%.** Hold's lead is in epoch 1, before tasks repeat; later epochs reuse earlier ones under both policies. No consistent time cost, same reward. See [`results/README_7b_final.md`](results/README_7b_final.md).
+### Simulator
 
-Next
+`rsched/sim/` replays a recorded run event by event under another policy, with no GPU. At each tool call or test, a finished key is a hit, a key a sibling is still running is where the policy decides whether to wait, and anything else runs with its recorded time. A hit returns the same result the rollout would have computed, so the rest of the run is unchanged. Container starts are either free (warm containers) or serialized one at a time (the start lock our cluster originally had). Replaying the default policy reproduces the recorded hit rates and the mean step time within 1%.
 
-- Medium runs long enough to settle step time (the matched Hold run stopped at step 16).
-- Streamed output for tool commands, so the idle limit works for commands too.
-- Report the TCP_NODELAY fix upstream.
+We used the simulator to compare policies on the same traces, then ran the best one in real veRL training.
 
-Known limits
+## Results
 
-- TVCache port is fixed at 7878, so one cache run per node.
-- Container forks keep files, the working directory and exported variables, but not running processes.
-- Multi-service Terminal-Bench tasks are skipped.
-- SQL uses native function calling instead of SkyRL's `<sql>` tags. Reward: -1 with no `<solution>`, 0 wrong, 1 correct.
-- Policy state is per agent-loop worker, so siblings must land in the same worker (true for 4 prompts x 8 rollouts on 4 workers).
-- Real policy runs: 7B on TB easy (two 3-epoch pairs) and medium (`results/policy_runs_qwen7B/`), and ten 3B runs on TB easy (`results/phase1_3b_tb-easy/`, `results/phase2_3b_tb-easy/`).
+### Where reuse is lost
 
-## How it fits together
+Qwen2.5-7B, 20 steps x 4 prompts x 8 rollouts. Paired values are tool call / reward test.
 
-```
-veRL main_ppo (GRPO) ── AgentLoopWorker (Ray) ── TVCacheToolAgentLoop   (one per rollout)
-                                                  ├─ generation → vLLM                  (logged: gen_start/gen_end)
-                                                  ├─ tool call → sched (policy wait) → tvclient.lookup_or_execute(history)
-                                                  │              ├─ hit  → cached value
-                                                  │              └─ miss → fork deepest cached sandbox, run suffix, insert
-                                                  └─ end → workload.score() (terminal: test also goes through the cache)
-TVCache server (Rust, :7878, same node)    nvidia-smi sampler → gpu.csv
-```
+| Task | Median call | Share of rollout time | Hit | Timing | Reuse bound |
+|---|---|---|---|---|---|
+| SkyRL-SQL | 1.5 ms | 0.4% / none | 11.7% / none | 1.5% / none | 13.1% / none |
+| TB easy | 550 ms | 21% / 56% | 7.9% / 10% | 5% / 10% | 13% / 20% |
+| TB medium | 1240 ms | 24% / 46% | 4.8% / 1.7% | 3.7% / 18% | 8.5% / 20% |
 
-- `rsched/agent_loop.py`: the agent loop, registered in `configs/agent_loops.yaml`.
-- `rsched/sched.py`: scheduling policies.
-- `rsched/workloads/{sql,terminal}.py`: tool calls, sandboxes and rewards.
-- `rsched/timeline.py`: JSONL events, one file per worker.
-- `rsched/analysis/timeline_report.py`: hit rate, miss classes and the upper bound.
-- `rsched/sim/`: the simulator.
-- `RSCHED_CACHE=off` runs without the cache but still logs keys.
+### Simulator: every policy we tried
 
-## Perlmutter quick start
+Simulated on the 7B TB traces, easy / medium. Hits in %. Time is the change in total training time against default, with warm containers or with the start lock.
+
+| Policy | Tool hits | Test hits | Time, warm | Time, lock | Verdict |
+|---|---|---|---|---|---|
+| default | 7.8 / 4.8 | 10.3 / 1.7 | 0 / 0 | 0 / 0 | baseline |
+| hold:5 | 11.5 / 7.2 | 10.6 / 2.2 | +0.2 / -0.5 | -1.5 / -1.6 | misses tests |
+| hold:10 | 12.4 / 7.6 | 12.3 / 6.3 | +0.5 / -0.3 | -1.9 / -2.1 | misses tests |
+| hold:inf | 12.9 / 8.5 | 20.3 / 20.3 | +0.4 / -0.7 | -3.4 / -3.6 | can wait on a hung call |
+| **hold:10+test:inf** | **12.4 / 7.6** | **20.3 / 20.3** | **+0.4 / -0.7** | **-2.8 / -3.0** | **best** |
+| hold:est+test:inf | 10.7 / 6.2 | 20.3 / 20.3 | 0.0 / -0.7 | -3.5 / -3.3 | needs estimates |
+| scout:30 | 10.7 / 6.5 | 11.1 / 7.5 | +6.3 / +4.2 | -0.6 / +0.9 | slower |
+| group | 7.9 / 4.8 | 10.3 / 1.7 | +0.1 / 0.0 | +0.2 / +0.1 | no effect |
+| oracle | 12.9 / 8.5 | 20.3 / 20.3 | 0.0 / -0.8 | -2.5 / -3.0 | ceiling |
+
+Short holds catch tool calls but give up on reward tests, which take about 15 s. Holding tests without a limit recovers all of their reuse. Tool calls keep a 10 s limit because a command can hang until its timeout.
+
+### Real training runs, Qwen2.5-7B
+
+Each pair uses the same code, settings and task order, so the only difference is the policy. TB easy over 3 epochs (36 steps), run twice.
+
+| Pair | Policy | Tool hit rate | Share of reuse bound | Timing misses | Test hit rate | Train time | Reward |
+|---|---|---|---|---|---|---|---|
+| 1 | default | 13.0% | 78% | 93 | 15.5% | 59.2 min | 0.069 |
+| 1 | hold:10+test:inf | 16.6% | 97% | 16 | 18.1% | 62.5 min | 0.071 |
+| 2 | default | 14.4% | 78% | 133 | 12.1% | 66.2 min | 0.066 |
+| 2 | hold:10+test:inf | 15.7% | 97% | 16 | 19.7% | 57.0 min | 0.076 |
+
+<p align="center"><img src="results/final_figures/real/real_runs_7b_3ep.png" alt="Real 7B runs" width="600"></p>
+
+Hold's lead is largest in the first epoch, before any task repeats: siblings can only share a result if one waits for the other. On TB medium (first 16 steps), Hold gets 5.5% vs 1.8% tool hits and 18.8% vs 2.0% test hits. Details: [`results/README_7b_final.md`](results/README_7b_final.md).
+
+### Real training runs, Qwen2.5-3B
+
+Seven runs on TB easy with the same task order, varying the policy and the container settings. Hold wins in every run (test hits 23% to 27% vs 11% to 18%) with similar reward, and the ranking hold, scout, default matches the simulator. Details: [`results/README_3b_tb-easy.md`](results/README_3b_tb-easy.md).
+
+### Takeaways
+
+1. Reuse in GRPO is lost mostly to timing, not to missing results.
+2. Most reusable seconds are in reward tests, so a scheduler has to wait on tests, not only on tool calls.
+3. Waiting costs little time because veRL keeps generating for other rollouts, but it also saves little time once container starts are cheap. The gain is fewer duplicate executions.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `rsched/agent_loop.py` | the veRL agent loop with TVCache, registered in `configs/agent_loops.yaml` |
+| `rsched/sched.py` | scheduling policies |
+| `rsched/workloads/` | SQL and Terminal-Bench tools, sandboxes and rewards |
+| `rsched/pool.py` | warm container pool |
+| `rsched/timeline.py` | per-event JSONL logging |
+| `rsched/analysis/` | hit rates, miss classes and the reuse bound |
+| `rsched/sim/` | the simulator |
+| `scripts/` | data preparation, simulation, plotting and summaries |
+| `launch/` | install, data and job scripts for Perlmutter |
+| `results/` | all runs, figures and result READMEs |
+
+## Running it on Perlmutter
 
 ```bash
 git clone https://github.com/catttjyl/sysml-team17-rsched.git && cd sysml-team17-rsched
-bash launch/install.sh        # login node, once (~20 min)
-bash launch/data.sh           # login node: model, toy SQL DBs, built-in terminal tasks
+bash launch/install.sh        # login node, once (about 20 min)
+bash launch/data.sh           # login node: model, toy SQL databases, built-in terminal tasks
 
 # interactive
 salloc -N 1 -C gpu -q interactive -t 01:00:00 --gpus-per-node=4 -A <account>
 WORKLOAD=sql bash launch/run.sh
 WORKLOAD=terminal CACHE=off bash launch/run.sh
 
-# batch, full setup
-sbatch -A <account> --export=ALL,WORKLOAD=terminal,TERMINAL_DATA=terminal_easy,BATCH=4,N=8,STEPS=20,TP=2 launch/train.sbatch
+# batch, with the best policy
+sbatch -A <account> --export=ALL,WORKLOAD=terminal,TERMINAL_DATA=terminal_easy,BATCH=4,N=8,STEPS=20,TP=2,POLICY=hold:10+test:inf launch/train.sbatch
 ```
 
-Each run writes `$PSCRATCH/rsched/runs/<name>/`: `timeline/*.jsonl`, `tool_calls.csv`, `report.json`, `gpu.csv`, `train.log`, and `tvcache.log` / `tvcache_dump.json` with the cache on.
+Each run writes `$PSCRATCH/rsched/runs/<name>/` with `timeline/*.jsonl`, `tool_calls.csv`, `report.json`, `gpu.csv`, `train.log`, and the cache log and call graph when the cache is on.
 
-Options on `run.sh`: `MODEL`, `STEPS`, `BATCH`, `N`, `MAX_TURNS`, `PROMPT_LEN`/`RESP_LEN`, `TP`, `NGPUS`, `OFFLOAD`, `NAME`, `CACHE`, `POLICY`. Extra arguments go to veRL as Hydra overrides.
+Options on `run.sh`: `MODEL`, `STEPS`, `BATCH`, `N`, `MAX_TURNS`, `PROMPT_LEN`, `RESP_LEN`, `TP`, `NGPUS`, `OFFLOAD`, `NAME`, `CACHE`, `POLICY`. Extra arguments go to veRL as Hydra overrides.
 
-- `OFFLOAD=1` keeps FSDP weights and optimizer state in CPU memory. On Perlmutter `/tmp` is in memory too, and Terminal-Bench exits if `/tmp` has less than `MIN_TMP_GB` (100) GB free. `train.sbatch` then resubmits on another node, up to `MAX_RESUBMITS` (3) times.
-- For a short test, add `-q debug -t 00:30:00` to `sbatch`.
+### Data
 
-## SkyRL-SQL data
+SkyRL-SQL:
 
 ```bash
-FULL_SQL=1 bash launch/data.sh   # login node, about 50 GB
-sbatch -A <account> --export=ALL,WORKLOAD=sql,SQL_DATA=sql,BATCH=4,N=8,STEPS=20,NAME=sql_cache-on launch/train.sbatch
+FULL_SQL=1 bash launch/data.sh   # about 50 GB
 ```
 
-## Terminal-Bench data
-
-Easy has 59 tasks and medium 113 after skipping multi-service tasks. Rewards are training signals only, not Terminal-Bench scores.
+Terminal-Bench (easy shown; replace with `medium` for the medium set):
 
 ```bash
-# once: make Docker Hub the default registry
 mkdir -p ~/.config/containers
 echo 'unqualified-search-registries = ["docker.io"]' > ~/.config/containers/registries.conf
 
 source launch/env.sh
-FULL_TBENCH=1 bash launch/data.sh                                                   # login node
-python scripts/tbench_images.py build --tasks $RSCHED_DATA/terminal_easy/tasks.json  # login node, tmux
+FULL_TBENCH=1 bash launch/data.sh
+python scripts/tbench_images.py build --tasks $RSCHED_DATA/terminal_easy/tasks.json
 
 # compute node: keep tasks whose tests fail before and pass after the reference solution
 python scripts/tbench_images.py load --tasks $RSCHED_DATA/terminal_easy/tasks.json --allow-missing
@@ -121,89 +178,38 @@ python -m rsched.data.prepare_terminal_bench --tasks-dir $RSCHED_DATA/terminal_b
 python scripts/tbench_images.py clean
 ```
 
-Replace `easy` with `medium` for the medium set. `RSCHED_CMD_TIMEOUT` sets the per-command limit (600 s).
+Two runs are comparable only if they use the same `train.parquet`, which sets the task order. `node.txt` records its hash.
 
-Two runs compare only if they use the same `train.parquet`: its rows (after the oracle filter, and after veRL drops prompts over `PROMPT_LEN` tokens) set the task order of every step. `node.txt` records the file's hash; check that it matches before comparing runs. If an image no longer builds (two medium QEMU tasks pin Debian bullseye security packages that were removed), see `results/README_7b_final.md`.
-
-## Scheduling policies
-
-| `POLICY` | What it does |
-|---|---|
-| `default` | veRL as is |
-| `hold:<s>` | If a sibling is already running the same call (same key), wait up to `<s>` s, then look it up. A call waits at most once. `hold:inf` has no limit. |
-| `hold:<a>+test:<b>` | Tool calls wait up to `<a>` s, reward tests up to `<b>` s. |
-| `scout:<s>` | One rollout per group starts first. Siblings start after its first call or test finishes, or after `<s>` s. |
-| `hold:est` (simulator only) | Waits only if the sibling's copy should finish before this rollout could run the call itself, using estimated command times. |
-
-```bash
-sbatch -A <account> --export=ALL,WORKLOAD=terminal,TERMINAL_DATA=terminal_easy,BATCH=4,N=8,STEPS=20,TP=2,POLICY=hold:10+test:inf launch/train.sbatch
-```
-
-Policies are off with `CACHE=off`. Waits are logged as `t_hold`, `hold_wait_s` and `hold` on `tool` and `score` events, and tool time leaves them out.
-
-## Environment settings (Terminal-Bench)
-
-These change the sandbox, not the scheduling policy. They apply under every policy and are logged to `node.txt`. Defaults match the earlier runs.
+### Container settings for Terminal-Bench
 
 | Variable | Default | What it does |
 |---|---|---|
-| `RSCHED_CMD_TIMEOUT` | 600 | Per-command limit (s). A timed-out call is never cached. |
-| `RSCHED_START_SLOTS` | 1 | Containers that may start at once (1: one node-wide lock). |
-| `RSCHED_PRESTART` | 0 | 1: warm pool. The next step's containers start during the current step (`rsched/pool.py`). |
-| `RSCHED_IDLE_TIMEOUT_TEST` | 0 | Stop a reward test after this many seconds without output (0: off). |
-| `RSCHED_IDLE_TIMEOUT_CMD` | 0 | The same for tool commands. Their output is buffered until the command ends, so this does not work yet. |
-| `RSCHED_PRESTAGED_UV` | unset | Directory with `uv`/`uvx`: tests skip apt-get and the uv installer (about 10 s each). |
-| `RSCHED_TRACE_TESTS` | 0 | 1: time the setup part of `run-tests.sh` separately from pytest. |
+| `RSCHED_CMD_TIMEOUT` | 600 | Per-command limit in seconds |
+| `RSCHED_START_SLOTS` | 1 | Containers that may start at once |
+| `RSCHED_PRESTART` | 0 | 1 starts the next step's containers during the current step |
+| `RSCHED_IDLE_TIMEOUT_TEST` | 0 | Stop a reward test after this many seconds without output |
+| `RSCHED_PRESTAGED_UV` | unset | Directory with a prebuilt `uv`, so tests skip their tool setup |
 
-Simulated effect on total time, default policy, against the recorded start lock (`scripts/simulate_system.py`). Reuse alone (`hold:10+test:inf`) is −1.8% to −4.4% on the same runs.
-
-| Run (default policy)   | 4 start slots | warm pool | 180 s timeout | 300 s timeout | pool + 180 s |
-| ---------------------- | ------------- | --------- | ------------- | ------------- | ------------ |
-| 7B easy, cache on      | −20.5%        | −23.6%    | −2.5%         | +0.0%         | −26.1%       |
-| 7B easy, cache off     | −11.7%        | −14.1%    | −15.9%        | −11.4%        | −30.0%       |
-| 7B medium, cache on    | −14.0%        | −16.6%    | −26.2%        | −17.0%        | −42.1%       |
-| 7B medium, cache off   | −9.8%         | −11.8%    | −25.3%        | −16.3%        | −37.1%       |
-
-The timeout columns cut commands and assume later turns are unchanged. A 180 s limit cuts every 600 s hang and at most 1 normal command per easy run, but up to 5 on medium (`pip install torch`, a kernel build).
-
-Real runs with these settings (Qwen2.5-3B, TB easy, same task order): [`results/README_3b_tb-easy.md`](results/README_3b_tb-easy.md). Every policy replayed on those 10 traces: [`results/replay_3b_tb-easy.md`](results/replay_3b_tb-easy.md). `hold:10+test:inf` beats `default` on all 10 traces (+3.7 points tool hits, +13.5 points test hits) with the same reward.
-
-Final 7B runs, each pair with the same settings and task order (TB easy over 3 epochs, run twice; TB medium over 16 steps): [`results/README_7b_final.md`](results/README_7b_final.md). On easy, Hold gets 97% of the reuse in its trace in both pairs (default 78%), with its lead in epoch 1. On medium it gets 5.5% vs 1.8% tool hits and 18.8% vs 2.0% test hits.
-
-## Simulator
-
-`rsched/sim/` replays recorded timelines under other policies, with no GPU.
+### Simulator
 
 ```bash
 python scripts/simulate.py results/tbench_full_b4n8_qwen7B/tb-easy_cache-on \
-  --policies default hold:10 hold:10+test:inf hold:inf scout:30 oracle [--sandbox free|queue|fixed] [--gpu fixed|shared]
+  --policies default hold:10 hold:10+test:inf hold:inf scout:30 oracle --sandbox free --gpu shared
 python scripts/validate_sim.py
-python scripts/plot_sim.py --preset final
 ```
 
-- **Container models.** `free` (default): every start costs nothing, as with a warm pool. `queue`: starts wait on the node-wide start lock, as in our runs. `fixed`: each rollout pays its recorded start time.
-- **GPU model.** `fixed` keeps recorded generation times. `shared` slows generations under load, using a speed curve fitted per run and veRL's replica routing.
-- **The reward test is a cached call too**, keyed by the full history. Rollouts with no tool call share it.
-- **`oracle`** is a ceiling: every timing miss becomes a free hit.
-- **Bounds.** Reuse bound = every repeat of a key hits. `hold:inf` reaches it by construction, so what matters is what waiting costs.
-- **Total time** is a paired comparison on the same trace, with a 95% bootstrap interval over steps. A few 600 s timeouts can dominate it.
-
-Validation: in-sample replay matches recorded hit rates exactly (`fixed`) or within 0.6 points (`queue`), and the mean step time within 1%. Predicting a cache-on run from a cache-off run gets hit rates the right size but 20-25% low on easy.
-
-## Miss classes
-
-For a call that missed at time _t_ with key _K_:
-
-- **cold**: no earlier call with _K_.
-- **timing**: an earlier call with _K_ was issued but had not finished by _t_. Scheduling can recover this.
-- **late**: an earlier call with _K_ had finished, yet this call missed.
-
-Upper bound = (hits + timing) / calls.
-
-## Tests
+### Tests
 
 ```bash
 TVCACHE_BIN=$TVCACHE_BIN pytest -q tests/
 ```
 
-Starts a real TVCache server and drives the agent loop with scripted LLM turns. Simulator and policy tests run on CPU.
+Starts a real TVCache server and drives the agent loop with scripted model turns. Simulator and policy tests run on CPU.
+
+## Versions
+
+veRL v0.9.1 (torch 2.11 with CUDA 13.0, vLLM 0.24), tvcache-rust and tvclient from `main`. `launch/install.sh` builds TVCache with TCP_NODELAY set, which removes about 40 ms from every cache request.
+
+## Reference
+
+[1] A. Vijaya Kumar, B. Kataria, B. Oh, E. Manzoor, R. Singh. TVCache: A Stateful Tool-Value Cache for Post-Training LLM Agents. ICML 2026. arXiv:2602.10986
