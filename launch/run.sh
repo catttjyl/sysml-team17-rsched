@@ -44,7 +44,13 @@ case "$WORKLOAD" in
     if [ -f "$DATA_DIR/tasks.json" ]; then  # Terminal-Bench 1: run in containers
       export RSCHED_TERMINAL_TASKS="$DATA_DIR/tasks.json"
       export RSCHED_SANDBOX_BACKEND=podman
-      export RSCHED_CMD_TIMEOUT="${RSCHED_CMD_TIMEOUT:-600}"
+      export RSCHED_CMD_TIMEOUT="${RSCHED_CMD_TIMEOUT:-600}"  # per-command limit (s); 180 cuts only hung commands on easy
+      export RSCHED_START_SLOTS="${RSCHED_START_SLOTS:-1}"    # container starts at once (1: one node-wide flock)
+      export RSCHED_TRACE_TESTS="${RSCHED_TRACE_TESTS:-0}"    # 1: time run-tests.sh setup vs pytest (exec_output events)
+      export RSCHED_PRESTART="${RSCHED_PRESTART:-0}"          # 1: warm pool, next step's containers start early (rsched/pool.py)
+      export RSCHED_IDLE_TIMEOUT_CMD="${RSCHED_IDLE_TIMEOUT_CMD:-0}"    # s without output before a command is stopped (0: off)
+      export RSCHED_IDLE_TIMEOUT_TEST="${RSCHED_IDLE_TIMEOUT_TEST:-0}"  # same for run-tests.sh
+      export RSCHED_PRESTAGED_UV="${RSCHED_PRESTAGED_UV:-}"   # dir with uv/uvx: tests skip apt-get + the uv installer
     fi
     TOOLS="$RSCHED_HOME/configs/terminal_tools.yaml" ;;
   *) echo "unknown WORKLOAD=$WORKLOAD"; exit 1 ;;
@@ -57,7 +63,11 @@ case "$OFFLOAD" in
 esac
 
 # --- node check: /tmp is memory-backed, so it shares RAM with OFFLOAD=1 ------
-{ echo "node: $(hostname)"; free -g; df -h /tmp; } | tee "$RUN_DIR/node.txt"
+{ echo "node: $(hostname)"; free -g; df -h /tmp
+  echo "RSCHED_CMD_TIMEOUT=${RSCHED_CMD_TIMEOUT:-} RSCHED_START_SLOTS=${RSCHED_START_SLOTS:-}" \
+       "RSCHED_PRESTART=${RSCHED_PRESTART:-} RSCHED_TRACE_TESTS=${RSCHED_TRACE_TESTS:-}" \
+       "RSCHED_IDLE_TIMEOUT_CMD=${RSCHED_IDLE_TIMEOUT_CMD:-} RSCHED_IDLE_TIMEOUT_TEST=${RSCHED_IDLE_TIMEOUT_TEST:-}" \
+       "RSCHED_PRESTAGED_UV=${RSCHED_PRESTAGED_UV:-}"; } | tee "$RUN_DIR/node.txt"
 if [ "${RSCHED_SANDBOX_BACKEND:-}" = podman ]; then
   tmp_gb=$(df -BG --output=avail /tmp | tail -1 | tr -dc 0-9)
   if [ "$tmp_gb" -lt "$MIN_TMP_GB" ]; then
@@ -67,6 +77,8 @@ if [ "${RSCHED_SANDBOX_BACKEND:-}" = podman ]; then
 fi
 
 # --- env read by rsched inside Ray workers (inherited from this shell) -------
+# Import rsched from this checkout, not from wherever the venv's editable install points.
+export PYTHONPATH="$RSCHED_HOME${PYTHONPATH:+:$PYTHONPATH}"
 export RSCHED_CACHE="$CACHE"
 export RSCHED_POLICY="$POLICY"
 python3 -c "import sys; sys.path.insert(0, '$RSCHED_HOME'); from rsched.sched import Policy; Policy.parse('$POLICY')" || exit 1
@@ -113,6 +125,13 @@ fi
 nvidia-smi --query-gpu=timestamp,index,utilization.gpu,memory.used --format=csv,noheader,nounits \
   -lms 500 > "$RUN_DIR/gpu.csv" &
 PIDS+=("$!")
+
+# --- warm container pool (RSCHED_PRESTART=1) ---------------------------------
+if [ "${RSCHED_PRESTART:-0}" != 0 ]; then
+  python -m rsched.pool --train "$DATA_DIR/train.parquet" --batch "$BATCH" --n "$N" --steps "$STEPS" \
+    > "$RUN_DIR/pool.log" 2>&1 &
+  PIDS+=("$!")
+fi
 
 # --- veRL --------------------------------------------------------------------
 cd "$RSCHED_SRC/verl"

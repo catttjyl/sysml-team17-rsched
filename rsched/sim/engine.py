@@ -39,6 +39,25 @@ Model
   Hits never start a sandbox; a rollout whose calls and test all hit has none.
   A call that raises closes the sandbox (the executor does), so the next
   execution starts a new one.
+* Start-lock variants (``sandbox="queue"`` only), for system policies that
+  attack the start queue rather than reuse:
+    - ``start_slots=K``: K starts may run at once (a K-slot semaphore instead of
+      one ``flock``). Each start still takes the calibrated ``svc`` seconds, so this
+      assumes podman does not slow down with K concurrent starts: an upper bound.
+    - ``prestart=True``: a warm pool. Each rollout's container is started ahead of
+      time, one per rollout, through the same lock: the first step's during
+      initialization (before t=0), each later step's as soon as the lock is free
+      after the previous step's starts (its tail, while the slowest rollouts
+      finish). A rollout's first execution takes its pooled container, waiting
+      only if it is not ready yet. Later starts (after an error or a snapshot
+      fork) queue as usual, behind the pool's starts.
+    - ``eager=True``: a rollout asks for its container when it starts, so the
+      start overlaps its first generation instead of waiting for its first call.
+* ``cap_commands(run, cap, only_timed_out=True)`` with a tiny cap removes the
+  hung commands' time altogether: the ceiling for any timeout policy.
+* ``cap_commands(run, cap)``: tool commands that ran longer than ``cap`` s are cut
+  at ``cap`` and become timeouts (uncacheable). Later turns are replayed as
+  recorded, although the model would have seen a timeout message instead.
 * A finished execution is visible ``fill_lead`` seconds before its end (a test
   result is inserted before the sandbox is stopped).
 * Hits return the recorded output, so later turns are unchanged.
@@ -70,6 +89,7 @@ Policies
 
 from __future__ import annotations
 
+import copy
 import heapq
 import itertools
 import math
@@ -202,8 +222,29 @@ def lock_service(run: Run) -> float:
     return run.sandbox_svc
 
 
-def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed", gpu_bg: float = 0.0) -> SimResult:
-    """``gpu_bg``: with gpu="shared", generations from other work already running on
+def cap_commands(run: Run, cap: float, only_timed_out: bool = False) -> Run:
+    """A copy of the run in which no tool command runs longer than ``cap`` s (a lower
+    command timeout). A cut command becomes a timeout: uncacheable, visible at its end."""
+    if cap <= 0:
+        raise ValueError("cap must be > 0")
+    if run.has_lock:
+        lock_service(run)  # calibrate the start lock on the recorded commands
+    new = copy.deepcopy(run)
+    for step in new.steps:
+        for ro in step.rollouts:
+            for seg in ro.segs:
+                if seg.kind == "tool" and seg.cmd_s > cap and (seg.timed_out or not only_timed_out):
+                    seg.cmd_s = cap
+                    seg.timed_out = True
+                    seg.cacheable = False
+                    seg.fill_lead = 0.0
+    return new
+
+
+def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed", gpu_bg: float = 0.0,
+             start_slots: int = 1, prestart: bool = False, eager: bool = False) -> SimResult:
+    """``start_slots`` and ``prestart`` change the start lock (``sandbox="queue"`` only):
+    see the module docstring. ``gpu_bg``: with gpu="shared", generations from other work already running on
     every replica (a busier GPU than the trace had). Beyond the fitted curve's last
     load, throughput is assumed saturated: per-sequence speed falls as 1/load."""
     if sandbox not in ("queue", "fixed", "free"):
@@ -214,6 +255,12 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
         raise ValueError("gpu_bg needs gpu='shared' and must be >= 0")
     if policy.group and gpu != "shared":
         raise ValueError("the group policy routes generations: it needs gpu='shared'")
+    if start_slots < 1:
+        raise ValueError("start_slots must be >= 1")
+    if (start_slots > 1 or prestart or eager) and sandbox != "queue":
+        raise ValueError("start_slots, prestart and eager change the start lock: they need sandbox='queue'")
+    if prestart and eager:
+        raise ValueError("prestart already has each container ready: eager adds nothing")
     n_curve = len(run.gpu.speeds)
 
     def rel_at(load: int) -> float:
@@ -239,7 +286,21 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
             if pick:
                 return statistics.median(pick)
         return None
-    lock_free = -math.inf  # sandbox start lock, shared across steps
+    slots = [-math.inf] * start_slots  # when each start slot is free; one slot = the node's flock
+
+    def take_slot(now: float) -> float:
+        """Queue a start at ``now``: returns when the container is ready."""
+        k = min(range(len(slots)), key=slots.__getitem__)
+        slots[k] = max(now, slots[k]) + svc
+        return slots[k]
+
+    def fill_pool(step, issue: float) -> dict[str, float]:
+        """prestart: start one container per rollout of ``step`` from ``issue`` on."""
+        return {ro.id: take_slot(issue) for ro in sorted(step.rollouts, key=lambda ro: ro.start)}
+
+    pool: dict[str, float] = {}  # prestart: rollout id -> when its pooled container is ready
+    if prestart and run.has_lock and run.steps:
+        pool = fill_pool(run.steps[0], -math.inf)  # during initialization
     t = 0.0
     for si, step in enumerate(run.steps):
         t0 = t
@@ -304,6 +365,8 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
         def begin(r: _R, now: float) -> None:
             r.started = True
             r.t_start = now
+            if eager and run.has_lock:  # ask for the container now, while the first turn generates
+                pool[r.ro.id] = take_slot(now)
             push(now, r)
 
         while heap:
@@ -423,7 +486,7 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                 if est is None or pe is None:  # no estimate yet: plain bounded hold
                     limit = policy.hold_tau
                 else:
-                    own = _local_cost(r, s, now, sandbox, svc, lock_free) - s.cmd_s + est
+                    own = _local_cost(r, s, now, sandbox, svc, min(slots), pool) - s.cmd_s + est
                     # a copy past its predicted end may hang: don't wait on it
                     limit = own if now < pe <= now + own else 0.0
                     if policy.hold_tau > 0:
@@ -438,7 +501,7 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                         push(now + limit, r)
                     continue
             elif pend is not None and r.waited_i != r.i and policy.hold_cost:
-                limit = _local_cost(r, s, now, sandbox, svc, lock_free)
+                limit = _local_cost(r, s, now, sandbox, svc, min(slots), pool)
                 if policy.hold_tau > 0:  # hold:cost+hold:<tau>: both limits apply
                     limit = min(limit, policy.hold_tau)
                 if pend - now <= limit:
@@ -463,10 +526,10 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
             outcome = "timing" if fe is not None else ("cold" if s.cacheable else "uncacheable")
             sbx = 0.0
             if not r.has_sandbox:
-                if sandbox == "queue":
-                    ready = max(now, lock_free) + svc
-                    lock_free = ready
-                    sbx = ready - now
+                if sandbox == "queue" and r.ro.id in pool:  # prestart: take the pooled container
+                    sbx = max(0.0, pool.pop(r.ro.id) - now)
+                elif sandbox == "queue":
+                    sbx = take_slot(now) - now
                 elif sandbox == "fixed":
                     sbx = r.ro.sandbox_s
                 r.has_sandbox = True
@@ -501,14 +564,19 @@ def simulate(run: Run, policy: Policy, sandbox: str = "queue", gpu: str = "fixed
                     sum(b - a for r in rs for a, b in r.gens), [e - t0 for e in ends], gated)
         )
         t = t_last + (run.train_gaps[si] if si < len(run.train_gaps) else 0.0)
+        if prestart and run.has_lock and si + 1 < len(run.steps):
+            # the next batch is known; its starts queue behind this step's (during its tail)
+            pool = fill_pool(run.steps[si + 1], t0)
     return res
 
 
-def _local_cost(r: _R, s, now: float, sandbox: str, svc: float, lock_free: float) -> float:
+def _local_cost(r: _R, s, now: float, sandbox: str, svc: float, lock_free: float, pool: dict) -> float:
     """Seconds until this rollout's own execution of the call would finish."""
     sbx = 0.0
     if not r.has_sandbox:
-        if sandbox == "queue":
+        if sandbox == "queue" and r.ro.id in pool:
+            sbx = max(0.0, pool[r.ro.id] - now)
+        elif sandbox == "queue":
             sbx = max(now, lock_free) + svc - now
         elif sandbox == "fixed":
             sbx = r.ro.sandbox_s
