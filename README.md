@@ -2,7 +2,7 @@
 
 CS5470 Final Project, Team 17: Yixuan Yang, Youlun Jiang, Alexander Joos, Yu Zhang
 
-Final poster: [PDF on Google Drive](https://drive.google.com/file/d/1grnehwpKDP68hSMkVZn5JOLKbHFToim9/view?usp=sharing)
+Final poster: [PDF on Google Drive](https://drive.google.com/file/d/1VCaRZH_5OSRkg8Px_kRgQYfcIFsk1tXJ/view?usp=sharing)
 
 ## Overview
 
@@ -19,7 +19,7 @@ This project measures how much reuse is lost this way and builds a reuse-aware s
 - The best policy, `hold:10+test:inf`, lets a tool call wait up to 10 s for a sibling's identical call and lets a reward test wait without a limit.
 - In real Qwen2.5-7B training on TB easy over 3 epochs, it reaches 97% of the available reuse in both run pairs, against 78% for veRL's default. Timing misses fall from 93 and 133 to 16.
 - Training time shows no consistent cost (+5.6% and -14% in the two pairs), and reward is unchanged.
-- On SkyRL-SQL a tool call takes 1.5 ms, so there is nothing for a scheduler to win.
+- On SkyRL-SQL a tool call takes 1.5 ms, 370 to 800 times faster than a Terminal-Bench call (0.55 to 1.24 s), so there is nothing for a scheduler to win.
 
 ## Method
 
