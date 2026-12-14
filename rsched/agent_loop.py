@@ -145,6 +145,7 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
                 held = await self.sched.hold(test_key, test=True) if test_key else HoldResult()
                 token = self.sched.begin(test_key) if test_key else None
                 ts = time.time()
+                n_exec0 = getattr(self._executor, "total_executions", 0)
                 try:
                     reward = float(
                         await self.workload.score(task_id, self._executor, self._history, messages, kwargs)
@@ -153,8 +154,10 @@ class TVCacheToolAgentLoop(ToolAgentLoop):
                     if test_key:
                         self.sched.end(test_key, token)
                     self.sched.scout_done(self._ctx["uid"], rollout_id)
+                # the test came from the cache if scoring executed nothing (as for tool calls)
+                test_hit = bool(test_key) and getattr(self._executor, "total_executions", 0) == n_exec0
                 self.timeline.log(
-                    "score", t_start=ts, t_end=time.time(), reward=reward,
+                    "score", t_start=ts, t_end=time.time(), reward=reward, hit=test_hit,
                     hold_key=test_key, t_hold=th, hold_wait_s=held.wait_s, hold=held.outcome, **self._ctx,
                 )  # fmt: skip
             output.reward_score = reward

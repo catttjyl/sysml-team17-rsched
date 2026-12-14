@@ -478,3 +478,12 @@ def test_cap_only_timed_out_keeps_normal_commands(tmp_path):
     run = load_run(_write(tmp_path, [("A", a)]))
     seg = next(s for s in cap_commands(run, 1e-3, only_timed_out=True).steps[0].rollouts[0].segs if s.kind == "tool")
     assert seg.cmd_s == pytest.approx(30.0)  # 30 s is not a timeout: kept
+
+
+def test_score_hit_prefers_logged_flag():
+    from rsched.sim.trace import score_hit
+
+    slow, fast = {"t_start": 0.0, "t_end": 5.0}, {"t_start": 0.0, "t_end": 0.2}
+    assert score_hit(fast, "tvcache") and not score_hit(slow, "tvcache")  # older runs: timing rule
+    assert not score_hit(fast, "off")
+    assert score_hit({**slow, "hit": True}) and not score_hit({**fast, "hit": False})  # flag wins

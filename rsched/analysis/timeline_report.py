@@ -33,6 +33,7 @@ from collections import Counter, defaultdict
 from rsched.timeline import load_events
 
 
+
 def classify(tool_events: list[dict]) -> list[dict]:
     by_key: dict[str, list[tuple[float, float]]] = defaultdict(list)  # key -> [(t_start, t_end)] sorted by start
     for e in sorted(tool_events, key=lambda e: e["t_start"]):
@@ -93,6 +94,19 @@ def main() -> None:
     report = {"rollouts": len(rollouts), "gen_turns": len(gens)}
     for wl in sorted({r["workload"] for r in rows}):
         report[wl] = summarize([r for r in rows if r["workload"] == wl])
+    scores = [e for e in events if e["ev"] == "score" and e.get("workload") == "terminal"]
+    if scores and "terminal" in report:
+        from rsched.sim.trace import score_hit
+
+        hits = [e for e in scores if score_hit(e)]
+        report["terminal"]["tests"] = {
+            "scored": len(scores),
+            "hits": len(hits),
+            "hit_rate": len(hits) / len(scores),
+            "held": sum(1 for e in scores if e.get("hold") == "filled"),
+            "gave_up": sum(1 for e in scores if e.get("hold") == "gave_up"),
+            "test_seconds_executed": sum(e["t_end"] - e["t_start"] for e in scores if e not in hits),
+        }
     rewards = [r["reward"] for r in rollouts if r.get("reward") is not None]
     if rewards:
         report["mean_reward"] = sum(rewards) / len(rewards)

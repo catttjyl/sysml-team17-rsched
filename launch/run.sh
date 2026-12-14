@@ -67,7 +67,9 @@ esac
   echo "RSCHED_CMD_TIMEOUT=${RSCHED_CMD_TIMEOUT:-} RSCHED_START_SLOTS=${RSCHED_START_SLOTS:-}" \
        "RSCHED_PRESTART=${RSCHED_PRESTART:-} RSCHED_TRACE_TESTS=${RSCHED_TRACE_TESTS:-}" \
        "RSCHED_IDLE_TIMEOUT_CMD=${RSCHED_IDLE_TIMEOUT_CMD:-} RSCHED_IDLE_TIMEOUT_TEST=${RSCHED_IDLE_TIMEOUT_TEST:-}" \
-       "RSCHED_PRESTAGED_UV=${RSCHED_PRESTAGED_UV:-}"; } | tee "$RUN_DIR/node.txt"
+       "RSCHED_PRESTAGED_UV=${RSCHED_PRESTAGED_UV:-}"
+  # runs compare only on the same dataset: its rows set veRL's task order
+  echo "data: $DATA_DIR train.parquet sha256=$(sha256sum "$DATA_DIR/train.parquet" | cut -c1-16)"; } | tee "$RUN_DIR/node.txt"
 if [ "${RSCHED_SANDBOX_BACKEND:-}" = podman ]; then
   tmp_gb=$(df -BG --output=avail /tmp | tail -1 | tr -dc 0-9)
   if [ "$tmp_gb" -lt "$MIN_TMP_GB" ]; then
@@ -129,7 +131,7 @@ PIDS+=("$!")
 # --- warm container pool (RSCHED_PRESTART=1) ---------------------------------
 if [ "${RSCHED_PRESTART:-0}" != 0 ]; then
   python -m rsched.pool --train "$DATA_DIR/train.parquet" --batch "$BATCH" --n "$N" --steps "$STEPS" \
-    > "$RUN_DIR/pool.log" 2>&1 &
+    --model "$MODEL" --max-prompt-len "$PROMPT_LEN" --tools "$TOOLS" > "$RUN_DIR/pool.log" 2>&1 &
   PIDS+=("$!")
 fi
 
